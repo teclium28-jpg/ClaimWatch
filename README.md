@@ -84,6 +84,12 @@ Hosted clients only need the service URL. Keep `GEMINI_API_KEY` and `GEMINI_MODE
 
 Create a Render Blueprint from this repo and select `Ishaan-Latest`. The checked-in `render.yaml` configures a Rust web service with `GEMINI_MODEL=gemini-3.1-flash-lite`. When Render prompts for variables, enter `GEMINI_API_KEY` privately. The server requires outbound HTTPS to `generativelanguage.googleapis.com:443`. Once `/health` returns `{"status":"ok"}`, run the shared-mode commands on a second machine to check Gemini access.
 
+For the judge-PC check, open PowerShell on a second machine. Clear any local Gemini credentials in that window, then run the shared-mode commands above with the deployed URL. Expect `GEMINI_OK` from smoke and `PROPOSED_EDIT` from the seeded K2-18 b comparison. Both commands should print a request ID.
+
+```powershell
+Remove-Item Env:GEMINI_API_KEY,Env:GEMINI_MODEL -ErrorAction SilentlyContinue
+```
+
 For local development, run `cargo run --locked --bin claimwatch-server` in a PowerShell session that has the Gemini variables. In a second session, use `http://127.0.0.1:8080` as `CLAIMWATCH_API_URL`.
 
 ### Troubleshoot the shared service
@@ -91,3 +97,5 @@ For local development, run `cargo run --locked --bin claimwatch-server` in a Pow
 - Check `/health` first. It checks the relay process. Run `smoke` to check its Gemini connection.
 - Share the CLI request ID with whoever can see the server logs. The logs report the route, model, elapsed time, and upstream error category. A healthy relay with a failed `smoke` points to the upstream connection, key, model, or quota.
 - Hosted comparison gives Gemini 35 seconds, and the CLI gives the relay 45 seconds. The relay accepts one Gemini call at a time, up to six per minute and 60 per process. Restarting the service resets these in-memory limits.
+- The original `gemini-3.6-flash` model returned HTTP 503 on a direct generation request. Both relay routes succeeded with `gemini-3.1-flash-lite`. If Gemini returns another 503, the host should check model availability and retry smoke before running the full comparison.
+- A temporary Cloudflare URL depends on the machine running the relay and tunnel. Use the Render service URL for the judges. On the temporary relay host, find the current log path in `target/claimwatch-public-relay.json` and search that log for the request ID.
