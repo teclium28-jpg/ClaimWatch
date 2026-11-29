@@ -4,6 +4,7 @@ use claimwatch::hosted::{Failure, WireReply};
 use std::{
     env,
     error::Error,
+    io::Read,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -68,7 +69,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let start = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     eprintln!("ClaimWatch listening on {address}");
 
-    for (number, request) in server.incoming_requests().enumerate() {
+    for (number, mut request) in server.incoming_requests().enumerate() {
         let route = match (request.method(), request.url()) {
             (Method::Get, "/health") => {
                 respond(request, 200, br#"{"status":"ok"}"#.to_vec());
@@ -81,11 +82,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 continue;
             }
         };
-        // HTTP permits an empty request with no Content-Length header.
-        if request.headers().iter().any(|header| {
-            header.field.equiv("Transfer-Encoding")
-                || (header.field.equiv("Content-Length") && header.value.as_str() != "0")
-        }) {
+        if request.body_length().is_some_and(|length| length != 0) {
             respond(
                 request,
                 400,
@@ -108,6 +105,16 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         let service = Arc::clone(&service);
         thread::spawn(move || {
             let _guard = InFlight(&service.busy);
+            // A reverse proxy can forward a bodyless POST with chunked framing.
+            // Inspect at most one decoded byte and never pass it to Gemini.
+            if !matches!(request.as_reader().take(1).read(&mut [0]), Ok(0)) {
+                respond(
+                    request,
+                    400,
+                    br#"{"error":"request_body_not_allowed"}"#.to_vec(),
+                );
+                return;
+            }
             if !service
                 .budget
                 .lock()
