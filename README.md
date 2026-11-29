@@ -69,10 +69,10 @@ The example also prints the reason, both versioned source URLs, and the Gemini r
 
 ## Shared Gemini access
 
-Use the hosted mode on teammate or judge PCs. Paste the deployed service's HTTPS URL into PowerShell and run the demo from the ClaimWatch folder in the same session.
+Use the hosted mode on teammate or judge PCs. Paste the deployed service's HTTPS base URL into PowerShell and run the demo from the ClaimWatch folder in the same session. Use the bare URL with no path.
 
 ```powershell
-$env:CLAIMWATCH_API_URL = 'https://YOUR-SERVICE.onrender.com'
+$env:CLAIMWATCH_API_URL = 'https://YOUR-PROJECT.vercel.app'
 cargo run --locked -- smoke
 cargo run --locked --example pin_demo -- .\target\claimwatch-comparison.sqlite3
 cargo run --locked --example compare_demo -- .\target\claimwatch-comparison.sqlite3
@@ -80,22 +80,32 @@ cargo run --locked --example compare_demo -- .\target\claimwatch-comparison.sqli
 
 Hosted clients only need the service URL. Keep `GEMINI_API_KEY` and `GEMINI_MODEL` on the server. With no service URL set, the CLI uses its local Gemini configuration. Hosted comparison uses the bundled K2-18 b evidence and the client checks the model's answer against its saved pin.
 
-### Deploy the service
+### Deploy the service on Vercel
 
-Create a Render Blueprint from this repo and select `Ishaan-Latest`. The checked-in `render.yaml` configures a Rust web service with `GEMINI_MODEL=gemini-3.1-flash-lite`. When Render prompts for variables, enter `GEMINI_API_KEY` privately. The server requires outbound HTTPS to `generativelanguage.googleapis.com:443`. Once `/health` returns `{"status":"ok"}`, run the shared-mode commands on a second machine to check Gemini access.
+The relay runs as Vercel Functions on the [Rust runtime](https://vercel.com/docs/functions/runtimes/rust), which is in Beta. Each handler is a binary under `api/` (`health`, `smoke`, `compare`) and `vercel.json` rewrites `/health`, `/smoke`, and `/compare` to them, so the client keeps using the root routes. The same relay code backs the local `claimwatch-server`.
 
-For the judge-PC check, open PowerShell on a second machine. Clear any local Gemini credentials in that window, then run the shared-mode commands above with the deployed URL. Expect `GEMINI_OK` from smoke and `PROPOSED_EDIT` from the seeded K2-18 b comparison. Both commands should print a request ID.
+1. In Vercel, choose **Add New → Project** and import `teclium28-jpg/ClaimWatch`. Set the production branch to the branch you want to serve.
+2. Under **Environment Variables**, add `GEMINI_API_KEY` and mark it **Sensitive**. Add `GEMINI_MODEL=gemini-3.1-flash-lite` as an ordinary variable. Select the Preview and Production environments for both.
+3. Deploy, then redeploy once after the variables exist. Never put the key in Git, logs, or client code.
+4. Open `https://YOUR-PROJECT.vercel.app/health`. It should return `{"status":"ok"}`.
+5. For the judge-PC check, open PowerShell on a second machine. Clear any local Gemini credentials in that window, then run the shared-mode commands above with the deployed URL. Expect `GEMINI_OK` from smoke and `PROPOSED_EDIT` from the seeded K2-18 b comparison. Both commands should print a request ID.
 
 ```powershell
 Remove-Item Env:GEMINI_API_KEY,Env:GEMINI_MODEL -ErrorAction SilentlyContinue
 ```
 
+`GET /health` and empty `POST /smoke` and `POST /compare` are the only routes. Other methods return 405, and any request body returns 400 without calling Gemini.
+
 For local development, run `cargo run --locked --bin claimwatch-server` in a PowerShell session that has the Gemini variables. In a second session, use `http://127.0.0.1:8080` as `CLAIMWATCH_API_URL`.
+
+### Limit public use
+
+The local server keeps in-memory limits (one Gemini call at a time, six per minute, 60 per process). Vercel Functions run as separate instances, so those counters do not apply there. Before sharing the URL widely, add a project-level rate limit in the Vercel Firewall, for example 6 requests per minute per IP on `/smoke` and `/compare`, and check the Gemini key's own quota in Google AI Studio.
 
 ### Troubleshoot the shared service
 
-- Check `/health` first. It checks the relay process. Run `smoke` to check its Gemini connection.
-- Share the CLI request ID with whoever can see the server logs. The logs report the route, model, elapsed time, and upstream error category. A healthy relay with a failed `smoke` points to the upstream connection, key, model, or quota.
-- Hosted smoke gives Gemini 30 seconds, hosted comparison gives it 35 seconds, and the CLI gives the relay 45 seconds. The relay accepts one Gemini call at a time, up to six per minute and 60 per process. Restarting the service resets these in-memory limits.
-- The original `gemini-3.6-flash` model returned HTTP 503 on a direct generation request. Both relay routes succeeded with `gemini-3.1-flash-lite`. If Gemini returns another 503, the host should check model availability and retry smoke before running the full comparison.
-- A temporary Cloudflare URL depends on the machine running the relay and tunnel. Use the Render service URL for the judges. On the temporary relay host, find the current log path in `target/claimwatch-public-relay.json` and search that log for the request ID.
+- Check `/health` first. It only proves the function runs. Run `smoke` to check the Gemini connection.
+- Share the CLI request ID with whoever can see the Vercel logs. Search the function logs for it. The logs report the route, model, elapsed time, and upstream error category. A healthy `/health` with a failed `smoke` points to the key, model, quota, or the upstream connection.
+- Hosted smoke gives Gemini 30 seconds, hosted comparison gives it 35 seconds, the functions run for up to 60 seconds, and the CLI gives the relay 45 seconds.
+- The original `gemini-3.6-flash` model returned HTTP 503 on a direct generation request. Both relay routes succeeded with `gemini-3.1-flash-lite`. If Gemini returns another 503, check model availability and retry smoke before running the full comparison.
+- A temporary Cloudflare URL depends on the machine running the relay and tunnel. Use the Vercel URL for judges.

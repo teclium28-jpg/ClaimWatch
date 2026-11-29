@@ -1,6 +1,6 @@
-use claimwatch::compare::generate_demo;
-use claimwatch::gemini::{GREETING, Gemini, Generation, SMOKE_GENERATION};
-use claimwatch::hosted::{Failure, WireReply};
+use claimwatch::gemini::Gemini;
+use claimwatch::hosted::Failure;
+use claimwatch::relay::{self, Reply, Route};
 use std::{
     env,
     error::Error,
@@ -10,22 +10,12 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 const CALLS_PER_MINUTE: u32 = 6;
 const CALLS_PER_PROCESS: u32 = 60;
-const HOSTED_SMOKE: Generation = Generation {
-    timeout: Duration::from_secs(30),
-    ..SMOKE_GENERATION
-};
-
-#[derive(Clone, Copy, Debug)]
-enum Route {
-    Smoke,
-    Compare,
-}
 
 struct Budget {
     window_start: Instant,
@@ -70,10 +60,9 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             total_calls: 0,
         }),
     });
-    let start = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     eprintln!("ClaimWatch listening on {address}");
 
-    for (number, mut request) in server.incoming_requests().enumerate() {
+    for mut request in server.incoming_requests() {
         let route = match (request.method(), request.url()) {
             (Method::Get, "/health") => {
                 respond(request, 200, br#"{"status":"ok"}"#.to_vec());
@@ -94,16 +83,10 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             );
             continue;
         }
-        let id = format!("{start}-{number}");
+        let id = relay::request_id();
         if service.busy.swap(true, Ordering::Acquire) {
-            send_reply(
-                request,
-                id,
-                service.gemini.model(),
-                0,
-                None,
-                Some(Failure::Busy),
-            );
+            let model = service.gemini.model();
+            send(request, relay::failure_reply(id, model, 0, Failure::Busy));
             continue;
         }
         let service = Arc::clone(&service);
@@ -125,38 +108,11 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 .expect("budget lock")
                 .reserve(Instant::now())
             {
-                send_reply(
-                    request,
-                    id,
-                    service.gemini.model(),
-                    0,
-                    None,
-                    Some(Failure::Limit),
-                );
+                let model = service.gemini.model();
+                send(request, relay::failure_reply(id, model, 0, Failure::Limit));
                 return;
             }
-            let started = Instant::now();
-            let result = match route {
-                Route::Smoke => service.gemini.generate(GREETING, HOSTED_SMOKE),
-                Route::Compare => generate_demo(&service.gemini),
-            };
-            let model = service.gemini.model();
-            match result {
-                Ok(answer) => {
-                    let ms = answer.elapsed.as_millis() as u64;
-                    eprintln!(
-                        "request_id={id} route={route:?} model={model} elapsed_ms={ms} upstream=ok"
-                    );
-                    send_reply(request, id, model, ms, answer.text, None);
-                }
-                Err(error) => {
-                    let ms = started.elapsed().as_millis() as u64;
-                    eprintln!(
-                        "request_id={id} route={route:?} model={model} elapsed_ms={ms} upstream={error}"
-                    );
-                    send_reply(request, id, model, ms, None, Some(Failure::from(&error)));
-                }
-            }
+            send(request, relay::execute(&service.gemini, route, id));
         });
     }
     Ok(())
@@ -170,27 +126,8 @@ impl Drop for InFlight<'_> {
     }
 }
 
-fn send_reply(
-    request: Request,
-    request_id: String,
-    model: &str,
-    elapsed_ms: u64,
-    text: Option<String>,
-    error: Option<Failure>,
-) {
-    let status = error.map_or(200, Failure::status);
-    let reply = WireReply {
-        request_id,
-        model: model.into(),
-        elapsed_ms,
-        text,
-        error,
-    };
-    respond(
-        request,
-        status,
-        serde_json::to_vec(&reply).expect("wire reply is serializable"),
-    );
+fn send(request: Request, reply: Reply) {
+    respond(request, reply.status, reply.body);
 }
 
 fn respond(request: Request, status: u16, body: Vec<u8>) {
