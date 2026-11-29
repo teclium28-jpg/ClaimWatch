@@ -49,3 +49,20 @@ for K2-18 b by a factor of about three at a 1 bar temperature of 300 K and of ab
 ```
 
 The Markdown is synthetic. The two JSON fixtures hold cached excerpts from the versioned arXiv abstracts. The pin stores the unique claim ID, draft path, one-based line number, exact sentence, paper ID, baseline version and URL, exact baseline excerpt, and the SHA-256 of the excerpt's UTF-8 bytes. An identical save reuses the stored row. The example loads the candidate from its JSON fixture and pairs it with the pin when the paper matches and the candidate is newer. Once dependencies are cached, the example also works with `--offline`.
+
+## Compare the saved pin with Gemini
+
+Use the same PowerShell environment variables as `smoke`. Seed the database once, then pass its path to the comparison example.
+
+```powershell
+cargo run --locked --offline --example pin_demo -- .\target\claimwatch-comparison.sqlite3
+cargo run --locked --offline --example compare_demo -- .\target\claimwatch-comparison.sqlite3
+```
+
+The comparison opens SQLite read-only and sends one Gemini request containing the pinned sentence and both evidence excerpts. Cargo's `--offline` flag applies to the build. The comparison itself needs access to Gemini. The file `arxiv-v2-comparison-prefix.txt` supplies the quantity phrase verified in the [v2 abstract](https://arxiv.org/abs/2609.04318v2).
+
+Expected output starts with `PROPOSED_EDIT` and the following sentence.
+
+> Composition gradients can increase K2-18 b's maximum hydrogen-helium mass fraction by about 3× at 300 K and about 10× at 600 K, both at 1 bar.
+
+The example also prints the reason, both versioned source URLs, and the Gemini request time. `NEEDS_REVIEW` reports an evidence or model-answer problem without producing a sentence. Provider failures such as a timeout print a separate error.

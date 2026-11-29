@@ -285,7 +285,7 @@ fn read_text(path: &Path) -> Result<String, PinError> {
     })
 }
 
-fn excerpt_hash(excerpt: &str) -> String {
+pub(crate) fn excerpt_hash(excerpt: &str) -> String {
     format!("{:x}", Sha256::digest(excerpt.as_bytes()))
 }
 
