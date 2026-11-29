@@ -289,7 +289,7 @@ pub fn find_item(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::pin::{load_source, save_pin};
     use serde_json::json;
@@ -299,19 +299,19 @@ mod tests {
 
     const CLAIM: &str = "k2-18b-max-hhe";
 
-    fn fixtures() -> PathBuf {
+    pub(crate) fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/claimwatch")
     }
 
     /// A scratch directory with a copy of the draft and a seeded pin.
-    struct Workspace {
+    pub(crate) struct Workspace {
         dir: PathBuf,
-        db_path: PathBuf,
-        draft: PathBuf,
+        pub(crate) db_path: PathBuf,
+        pub(crate) draft: PathBuf,
     }
 
     impl Workspace {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let dir = std::env::temp_dir().join(format!(
                 "claimwatch-review-{}-{}",
@@ -332,7 +332,7 @@ mod tests {
             }
         }
 
-        fn db(&self) -> Connection {
+        pub(crate) fn db(&self) -> Connection {
             open_database(&self.db_path).unwrap()
         }
     }
@@ -343,16 +343,16 @@ mod tests {
         }
     }
 
-    fn candidate() -> SourceExcerpt {
+    pub(crate) fn candidate() -> SourceExcerpt {
         load_source(&fixtures().join("arxiv-v2.json")).unwrap()
     }
 
-    fn rows(db: &Connection) -> i64 {
+    pub(crate) fn rows(db: &Connection) -> i64 {
         db.query_row("SELECT COUNT(*) FROM review_items", [], |row| row.get(0))
             .unwrap()
     }
 
-    fn good_answer() -> String {
+    pub(crate) fn good_answer() -> String {
         let baseline = load_source(&fixtures().join("arxiv-v1.json")).unwrap();
         let prefix = fs::read_to_string(fixtures().join("arxiv-v2-comparison-prefix.txt")).unwrap();
         json!({
@@ -367,7 +367,7 @@ mod tests {
         .to_string()
     }
 
-    fn reply(text: &str) -> Result<Generated, GeminiError> {
+    pub(crate) fn reply(text: &str) -> Result<Generated, GeminiError> {
         Ok(Generated {
             text: Some(text.to_owned()),
             elapsed: Duration::from_millis(23),

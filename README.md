@@ -87,6 +87,23 @@ cargo run --locked -- check --db .\target\claimwatch-review.sqlite3 --claim k2-1
 
 The `review_items` table has `UNIQUE (claim_id, baseline_version, candidate_version)`, so a repeat is safe even from separate processes. The first row wins and a later run never overwrites a reviewer's `accepted` or `rejected` decision. The provider call happens outside the write transaction. The draft is only read and is never modified.
 
+## Watch a claim on a timer
+
+`watch` re-runs `check` every few seconds and writes a JSONL trace. It always needs `--max-runs` (1 to 1000) and `--every` (at least 1 second), so it can never run unbounded.
+
+```powershell
+cargo run --locked -- watch --db .\target\claimwatch-review.sqlite3 --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json --every 60 --max-runs 10 --trace .\traces\watch-k2-18b.jsonl
+```
+
+- **Cost:** once a review item is saved, later ticks return it without a provider request, so a long watch costs one request per version pair.
+- **Provider failures:** a timeout or an unreachable provider is logged as `provider_failure` and the next tick still runs. Nothing is saved for a failed tick.
+- **Input errors:** a missing pin or an unusable candidate stops the watch, because retrying cannot fix it.
+- **Ctrl+C:** the current tick finishes, a final `stop` record is written, and it exits with code 130.
+- **Last successful check:** every tick records `last_success_tick`, and the `stop` record and the printed summary give the tick, result, Gemini time, and request ID of the last successful check.
+- **Exit codes:** 0 when the run ends with a successful tick, 3 when the last tick failed, 1 for input errors, 2 for a bad command line, and 130 after Ctrl+C.
+
+Each trace line is JSON. `provider.mode` says `live`, `mocked`, or `replay`, `provider.route` says `relay` or `direct`, and `evidence` says `cached`. The trace holds no keys. It appends, so repeated runs share one history.
+
 ## Shared Gemini access
 
 Use the hosted mode on teammate or judge PCs. Paste the deployed service's HTTPS URL into PowerShell and run the demo from the ClaimWatch folder in the same session.
