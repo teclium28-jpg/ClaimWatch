@@ -1,15 +1,9 @@
-use claimwatch::gemini::{Gemini, Generation};
+use claimwatch::gemini::{GREETING, Gemini, SMOKE_GENERATION};
+use claimwatch::hosted;
 use std::env;
 use std::process::ExitCode;
-use std::time::Duration;
 
 const HELP: &str = "Usage: claimwatch [--help | smoke]\n\nCommands:\n  smoke    Verify that Gemini returns a text response.";
-const GREETING: &str = "Reply with one short greeting.";
-const SMOKE_GENERATION: Generation = Generation {
-    timeout: Duration::from_secs(10),
-    max_output_tokens: 128,
-    json_response: false,
-};
 
 fn main() -> ExitCode {
     let args = env::args_os()
@@ -39,6 +33,19 @@ fn run(
 }
 
 fn smoke() -> Result<String, String> {
+    if let Some(url) = hosted::configured_url() {
+        let reply = hosted::request(&url, "smoke").map_err(|error| error.to_string())?;
+        if reply.text.is_none() {
+            return Err(format!(
+                "Gemini returned no answer text. Request ID {}.",
+                reply.request_id
+            ));
+        }
+        return Ok(format!(
+            "GEMINI_OK model={} elapsed_ms={} request_id={}",
+            reply.model, reply.elapsed_ms, reply.request_id
+        ));
+    }
     let gemini = Gemini::from_env().map_err(|error| error.to_string())?;
     let generated = gemini
         .generate(GREETING, SMOKE_GENERATION)

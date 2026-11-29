@@ -66,3 +66,28 @@ Expected output starts with `PROPOSED_EDIT` and the following sentence.
 > Composition gradients can increase K2-18 b's maximum hydrogen-helium mass fraction by about 3× at 300 K and about 10× at 600 K, both at 1 bar.
 
 The example also prints the reason, both versioned source URLs, and the Gemini request time. `NEEDS_REVIEW` reports an evidence or model-answer problem without producing a sentence. Provider failures such as a timeout print a separate error.
+
+## Shared Gemini access
+
+Use the hosted mode on teammate or judge PCs. Paste the deployed service's HTTPS URL into PowerShell and run the demo from the ClaimWatch folder in the same session.
+
+```powershell
+$env:CLAIMWATCH_API_URL = 'https://YOUR-SERVICE.onrender.com'
+cargo run --locked -- smoke
+cargo run --locked --example pin_demo -- .\target\claimwatch-comparison.sqlite3
+cargo run --locked --example compare_demo -- .\target\claimwatch-comparison.sqlite3
+```
+
+Hosted clients only need the service URL. Keep `GEMINI_API_KEY` and `GEMINI_MODEL` on the server. With no service URL set, the CLI uses its local Gemini configuration. Hosted comparison uses the bundled K2-18 b evidence and the client checks the model's answer against its saved pin.
+
+### Deploy the service
+
+Create a Render Blueprint from this repo and select `Ishaan-Latest`. The checked-in `render.yaml` configures a Rust web service with `GEMINI_MODEL=gemini-3.1-flash-lite`. When Render prompts for variables, enter `GEMINI_API_KEY` privately. The server requires outbound HTTPS to `generativelanguage.googleapis.com:443`. Once `/health` returns `{"status":"ok"}`, run the shared-mode commands on a second machine to check Gemini access.
+
+For local development, run `cargo run --locked --bin claimwatch-server` in a PowerShell session that has the Gemini variables. In a second session, use `http://127.0.0.1:8080` as `CLAIMWATCH_API_URL`.
+
+### Troubleshoot the shared service
+
+- Check `/health` first. It checks the relay process. Run `smoke` to check its Gemini connection.
+- Share the CLI request ID with whoever can see the server logs. The logs report the route, model, elapsed time, and upstream error category. A healthy relay with a failed `smoke` points to the upstream connection, key, model, or quota.
+- Hosted comparison gives Gemini 35 seconds, and the CLI gives the relay 45 seconds. The relay accepts one Gemini call at a time, up to six per minute and 60 per process. Restarting the service resets these in-memory limits.

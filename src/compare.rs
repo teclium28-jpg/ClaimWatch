@@ -1,5 +1,6 @@
 use crate::gemini::{Gemini, GeminiError, Generated, Generation};
-use crate::pin::{EvidencePair, excerpt_hash};
+use crate::hosted;
+use crate::pin::{EvidencePair, SourceExcerpt, excerpt_hash};
 use serde::Deserialize;
 use serde_json::json;
 use std::time::Duration;
@@ -10,6 +11,9 @@ const PAPER_ID: &str = "2609.04318";
 const V1_URL: &str = "https://arxiv.org/abs/2609.04318v1";
 const V2_URL: &str = "https://arxiv.org/abs/2609.04318v2";
 const V2_PREFIX: &str = include_str!("../fixtures/claimwatch/arxiv-v2-comparison-prefix.txt");
+const DEMO_DRAFT: &str = include_str!("../fixtures/claimwatch/draft.md");
+const DEMO_V1: &str = include_str!("../fixtures/claimwatch/arxiv-v1.json");
+const DEMO_V2: &str = include_str!("../fixtures/claimwatch/arxiv-v2.json");
 const GENERATION: Generation = Generation {
     timeout: Duration::from_secs(20),
     max_output_tokens: 2048,
@@ -38,6 +42,7 @@ pub struct Comparison {
     pub baseline_url: String,
     pub candidate_url: String,
     pub elapsed: Option<Duration>,
+    pub request_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -85,31 +90,75 @@ struct Condition {
 /// Compares the supported K2-18 b pin using one bounded Gemini request.
 pub fn compare(pair: &EvidencePair) -> Result<Comparison, GeminiError> {
     compare_with(pair, |prompt| {
+        if let Some(url) = hosted::configured_url() {
+            if prompt != demo_prompt()? {
+                return Err(GeminiError::Setup(
+                    "The hosted comparison requires the bundled K2-18 b demo evidence.",
+                ));
+            }
+            let reply = hosted::request(&url, "compare")?;
+            return Ok(Generated {
+                text: reply.text,
+                elapsed: Duration::from_millis(reply.elapsed_ms),
+                request_id: Some(reply.request_id),
+            });
+        }
         Gemini::from_env()?.generate(prompt, GENERATION)
     })
+}
+
+/// Sends the compiled public demo evidence to Gemini on behalf of hosted users.
+pub fn generate_demo(gemini: &Gemini) -> Result<Generated, GeminiError> {
+    gemini.generate(
+        &demo_prompt()?,
+        Generation {
+            timeout: Duration::from_secs(35),
+            ..GENERATION
+        },
+    )
+}
+
+fn demo_prompt() -> Result<String, GeminiError> {
+    let parse = |fixture| {
+        serde_json::from_str::<SourceExcerpt>(fixture)
+            .map_err(|_| GeminiError::Setup("The packaged demo evidence is invalid."))
+    };
+    let baseline = parse(DEMO_V1)?;
+    let candidate = parse(DEMO_V2)?;
+    let v2 = format!("{} {}", V2_PREFIX.trim_end(), candidate.excerpt);
+    Ok(comparison_prompt(
+        DEMO_DRAFT.trim_end_matches(['\r', '\n']),
+        &baseline.excerpt,
+        &v2,
+    ))
+}
+
+fn comparison_prompt(sentence: &str, baseline: &str, candidate: &str) -> String {
+    let inputs = json!({"pinned_sentence": sentence, "v1": baseline, "v2": candidate});
+    format!("{INSTRUCTIONS}\nSource data:\n{inputs}")
 }
 
 fn compare_with(
     pair: &EvidencePair,
     generate: impl FnOnce(&str) -> Result<Generated, GeminiError>,
 ) -> Result<Comparison, GeminiError> {
-    let result = |outcome, elapsed| Comparison {
+    let result = |outcome, elapsed, request_id| Comparison {
         outcome,
         baseline_url: pair.pin.baseline.source_url.clone(),
         candidate_url: pair.candidate.source_url.clone(),
         elapsed,
+        request_id,
     };
     let (upper_bound, conditions) = match source_facts(pair) {
         Ok(facts) => facts,
-        Err(reason) => return Ok(result(Outcome::NeedsReview { reason }, None)),
+        Err(reason) => return Ok(result(Outcome::NeedsReview { reason }, None, None)),
     };
     let v2_evidence = format!("{} {}", V2_PREFIX.trim_end(), pair.candidate.excerpt);
-    let inputs = json!({
-        "pinned_sentence": pair.pin.sentence,
-        "v1": pair.pin.baseline.excerpt,
-        "v2": v2_evidence,
-    });
-    let reply = generate(&format!("{INSTRUCTIONS}\nSource data:\n{inputs}"))?;
+    let reply = generate(&comparison_prompt(
+        &pair.pin.sentence,
+        &pair.pin.baseline.excerpt,
+        &v2_evidence,
+    ))?;
     let outcome = match verify_report(
         reply.text.as_deref(),
         pair,
@@ -133,7 +182,7 @@ fn compare_with(
         }
         Err(reason) => Outcome::NeedsReview { reason },
     };
-    Ok(result(outcome, Some(reply.elapsed)))
+    Ok(result(outcome, Some(reply.elapsed), reply.request_id))
 }
 
 fn source_facts(pair: &EvidencePair) -> Result<(u32, [Condition; 2]), &'static str> {
@@ -282,6 +331,7 @@ mod tests {
         Generated {
             text,
             elapsed: Duration::from_millis(23),
+            request_id: None,
         }
     }
 
@@ -293,6 +343,7 @@ mod tests {
         let mut calls = 0;
         let result = compare_with(&pair, |prompt| {
             calls += 1;
+            assert_eq!(prompt, demo_prompt().unwrap());
             let (_, inputs) = prompt.split_once("\nSource data:\n").unwrap();
             assert_eq!(
                 serde_json::from_str::<Value>(inputs).unwrap(),

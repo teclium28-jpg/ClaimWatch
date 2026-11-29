@@ -8,6 +8,12 @@ use std::fmt::{self, Display, Formatter};
 use std::time::{Duration, Instant};
 
 const GEMINI_API: &str = "https://generativelanguage.googleapis.com/v1beta/models";
+pub const GREETING: &str = "Reply with one short greeting.";
+pub const SMOKE_GENERATION: Generation = Generation {
+    timeout: Duration::from_secs(10),
+    max_output_tokens: 128,
+    json_response: false,
+};
 
 type Reply = (StatusCode, Vec<u8>);
 
@@ -27,6 +33,7 @@ pub struct Generation {
 pub struct Generated {
     pub text: Option<String>,
     pub elapsed: Duration,
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -38,6 +45,10 @@ pub enum GeminiError {
     Request,
     Http(u16),
     MalformedReply,
+    Hosted {
+        reason: &'static str,
+        request_id: Option<String>,
+    },
 }
 
 impl Display for GeminiError {
@@ -54,6 +65,13 @@ impl Display for GeminiError {
             }
             Self::Http(status) => write!(f, "Gemini returned HTTP {status}."),
             Self::MalformedReply => f.write_str("Gemini returned malformed JSON."),
+            Self::Hosted { reason, request_id } => {
+                f.write_str(reason)?;
+                if let Some(id) = request_id {
+                    write!(f, " Request ID {id}.")?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -116,6 +134,7 @@ impl Gemini {
         Ok(Generated {
             text,
             elapsed: start.elapsed(),
+            request_id: None,
         })
     }
 

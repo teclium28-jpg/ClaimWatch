@@ -47,6 +47,9 @@ fn run(path: &Path) -> Result<(), Box<dyn Error>> {
     if let Some(elapsed) = comparison.elapsed {
         println!("Gemini elapsed_ms={}", elapsed.as_millis());
     }
+    if let Some(id) = comparison.request_id {
+        println!("Request ID {id}");
+    }
     Ok(())
 }
 
