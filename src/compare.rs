@@ -89,22 +89,26 @@ struct Condition {
 
 /// Compares the supported K2-18 b pin using one bounded Gemini request.
 pub fn compare(pair: &EvidencePair) -> Result<Comparison, GeminiError> {
-    compare_with(pair, |prompt| {
-        if let Some(url) = hosted::configured_url() {
-            if prompt != demo_prompt()? {
-                return Err(GeminiError::Setup(
-                    "The hosted comparison requires the bundled K2-18 b demo evidence.",
-                ));
-            }
-            let reply = hosted::request(&url, "compare")?;
-            return Ok(Generated {
-                text: reply.text,
-                elapsed: Duration::from_millis(reply.elapsed_ms),
-                request_id: Some(reply.request_id),
-            });
+    compare_with(pair, provider)
+}
+
+/// The live provider: the hosted relay when `CLAIMWATCH_API_URL` is set,
+/// otherwise Gemini with the local `GEMINI_API_KEY` and `GEMINI_MODEL`.
+pub fn provider(prompt: &str) -> Result<Generated, GeminiError> {
+    if let Some(url) = hosted::configured_url() {
+        if prompt != demo_prompt()? {
+            return Err(GeminiError::Setup(
+                "The hosted comparison requires the bundled K2-18 b demo evidence.",
+            ));
         }
-        Gemini::from_env()?.generate(prompt, GENERATION)
-    })
+        let reply = hosted::request(&url, "compare")?;
+        return Ok(Generated {
+            text: reply.text,
+            elapsed: Duration::from_millis(reply.elapsed_ms),
+            request_id: Some(reply.request_id),
+        });
+    }
+    Gemini::from_env()?.generate(prompt, GENERATION)
 }
 
 /// Sends the compiled public demo evidence to Gemini on behalf of hosted users.
@@ -138,7 +142,8 @@ fn comparison_prompt(sentence: &str, baseline: &str, candidate: &str) -> String 
     format!("{INSTRUCTIONS}\nSource data:\n{inputs}")
 }
 
-fn compare_with(
+/// Runs the comparison with any provider, so tests and replays need no network.
+pub fn compare_with(
     pair: &EvidencePair,
     generate: impl FnOnce(&str) -> Result<Generated, GeminiError>,
 ) -> Result<Comparison, GeminiError> {
