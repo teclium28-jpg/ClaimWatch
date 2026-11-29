@@ -67,6 +67,26 @@ Expected output starts with `PROPOSED_EDIT` and the following sentence.
 
 The example also prints the reason, both versioned source URLs, and the Gemini request time. `NEEDS_REVIEW` reports an evidence or model-answer problem without producing a sentence. Provider failures such as a timeout print a separate error.
 
+## Save a review item
+
+`check` compares a saved pin with a newer cached excerpt and saves at most one review item for that claim and version pair. Seed the database with `pin_demo`, then run it. It uses the hosted relay when `CLAIMWATCH_API_URL` is set, otherwise your local Gemini variables.
+
+```powershell
+cargo run --locked --example pin_demo -- .\target\claimwatch-review.sqlite3
+cargo run --locked -- check --db .\target\claimwatch-review.sqlite3 --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json
+```
+
+| Result | What is saved | Exit code |
+|---|---|---|
+| Verified change | One `open` item with the suggested edit, both exact quotes and links, and the reason | 0 |
+| Answer that fails verification | One `open` item with **no** suggested edit, so a person reviews it | 0 |
+| Same claim and versions again | Nothing. The saved item is printed as `REVIEW_ITEM_EXISTS` without a provider request | 0 |
+| Provider failure or timeout | Nothing. It prints `PROVIDER_FAILURE` and stays distinct from a review request | 3 |
+| Bad input, missing pin, or database error | Nothing | 1 |
+| Bad command line | Nothing | 2 |
+
+The `review_items` table has `UNIQUE (claim_id, baseline_version, candidate_version)`, so a repeat is safe even from separate processes. The first row wins and a later run never overwrites a reviewer's `accepted` or `rejected` decision. The provider call happens outside the write transaction. The draft is only read and is never modified.
+
 ## Shared Gemini access
 
 Use the hosted mode on teammate or judge PCs. Paste the deployed service's HTTPS URL into PowerShell and run the demo from the ClaimWatch folder in the same session.
