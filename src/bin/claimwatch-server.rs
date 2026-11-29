@@ -1,5 +1,5 @@
 use claimwatch::compare::generate_demo;
-use claimwatch::gemini::{GREETING, Gemini, SMOKE_GENERATION};
+use claimwatch::gemini::{GREETING, Gemini, Generation, SMOKE_GENERATION};
 use claimwatch::hosted::{Failure, WireReply};
 use std::{
     env,
@@ -16,6 +16,10 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 const CALLS_PER_MINUTE: u32 = 6;
 const CALLS_PER_PROCESS: u32 = 60;
+const HOSTED_SMOKE: Generation = Generation {
+    timeout: Duration::from_secs(30),
+    ..SMOKE_GENERATION
+};
 
 #[derive(Clone, Copy, Debug)]
 enum Route {
@@ -133,7 +137,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             }
             let started = Instant::now();
             let result = match route {
-                Route::Smoke => service.gemini.generate(GREETING, SMOKE_GENERATION),
+                Route::Smoke => service.gemini.generate(GREETING, HOSTED_SMOKE),
                 Route::Compare => generate_demo(&service.gemini),
             };
             let model = service.gemini.model();

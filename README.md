@@ -96,6 +96,6 @@ For local development, run `cargo run --locked --bin claimwatch-server` in a Pow
 
 - Check `/health` first. It checks the relay process. Run `smoke` to check its Gemini connection.
 - Share the CLI request ID with whoever can see the server logs. The logs report the route, model, elapsed time, and upstream error category. A healthy relay with a failed `smoke` points to the upstream connection, key, model, or quota.
-- Hosted comparison gives Gemini 35 seconds, and the CLI gives the relay 45 seconds. The relay accepts one Gemini call at a time, up to six per minute and 60 per process. Restarting the service resets these in-memory limits.
+- Hosted smoke gives Gemini 30 seconds, hosted comparison gives it 35 seconds, and the CLI gives the relay 45 seconds. The relay accepts one Gemini call at a time, up to six per minute and 60 per process. Restarting the service resets these in-memory limits.
 - The original `gemini-3.6-flash` model returned HTTP 503 on a direct generation request. Both relay routes succeeded with `gemini-3.1-flash-lite`. If Gemini returns another 503, the host should check model availability and retry smoke before running the full comparison.
 - A temporary Cloudflare URL depends on the machine running the relay and tunnel. Use the Render service URL for the judges. On the temporary relay host, find the current log path in `target/claimwatch-public-relay.json` and search that log for the request ID.
