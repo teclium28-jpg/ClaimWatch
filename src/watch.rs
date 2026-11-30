@@ -190,7 +190,7 @@ pub fn watch<E: WatchEnv, W: Write>(
                 summary.last_tick_failed = false;
                 line["result"] = json!(result);
                 line["baseline_version"] = json!(checked.item.baseline_version);
-                line["gemini_elapsed_ms"] = json!(checked.elapsed.map(|d| d.as_millis()));
+                line["provider_elapsed_ms"] = json!(checked.elapsed.map(|d| d.as_millis()));
                 line["request_id"] = json!(checked.request_id);
                 summary.last_success = Some(LastSuccess {
                     tick,

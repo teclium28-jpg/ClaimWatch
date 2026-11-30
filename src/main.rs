@@ -238,7 +238,8 @@ fn format_checked(checked: &Checked) -> String {
         format!("Candidate {}", item.candidate_url),
     ];
     if let Some(elapsed) = checked.elapsed {
-        lines.push(format!("Gemini elapsed_ms={}", elapsed.as_millis()));
+        // A replay answers from a recording, so do not call this a Gemini time.
+        lines.push(format!("Provider elapsed_ms={}", elapsed.as_millis()));
     }
     if let Some(id) = &checked.request_id {
         lines.push(format!("Request ID {id}"));
@@ -430,7 +431,7 @@ fn format_summary(summary: &WatchSummary, trace: &Path) -> String {
                 last.tick, last.result
             );
             if let Some(ms) = last.elapsed_ms {
-                text.push_str(&format!(" gemini_elapsed_ms={ms}"));
+                text.push_str(&format!(" provider_elapsed_ms={ms}"));
             }
             if let Some(id) = &last.request_id {
                 text.push_str(&format!(" request_id={id}"));
@@ -655,7 +656,7 @@ mod tests {
         assert!(text.contains("Versions v1 -> v2"));
         assert!(text.contains("Baseline https://arxiv.org/abs/2609.04318v1"));
         assert!(text.contains("Candidate https://arxiv.org/abs/2609.04318v2"));
-        assert!(text.contains("Gemini elapsed_ms=42"));
+        assert!(text.contains("Provider elapsed_ms=42"));
         assert!(text.contains("Request ID req-7"));
     }
 
@@ -665,7 +666,7 @@ mod tests {
         assert!(none.contains("Suggested edit none (human review requested)"));
         let again = format_checked(&checked(CheckStatus::Existing, Some("x"), false));
         assert!(again.starts_with("REVIEW_ITEM_EXISTS\n"));
-        assert!(!again.contains("Gemini elapsed_ms"));
+        assert!(!again.contains("elapsed_ms"));
     }
 
     #[test]
@@ -730,7 +731,7 @@ mod tests {
         let text = format_summary(&summary(StopReason::MaxRuns, false), Path::new("t.jsonl"));
         assert!(text.starts_with("WATCH_DONE reason=max_runs ticks=3 provider_failures=1"));
         assert!(text.contains("Last successful check tick=2 result=created_with_edit"));
-        assert!(text.contains("gemini_elapsed_ms=1440 request_id=req-9"));
+        assert!(text.contains("provider_elapsed_ms=1440 request_id=req-9"));
         assert!(text.contains("Trace t.jsonl"));
         let mut none = summary(StopReason::Interrupted, true);
         none.last_success = None;
