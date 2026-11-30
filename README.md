@@ -132,5 +132,7 @@ A small relay lets teammates use ClaimWatch without their own key. `cargo run --
 - [AGENT.md](AGENT.md): how an AI agent should work in this repository
 - [SAFETY.md](SAFETY.md): threat model, defences and limits
 - [DECISIONS.md](DECISIONS.md): routine choices and why
+- [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md): a timed 3-minute demo script
+- [docs/SUBMISSION_ANSWERS.md](docs/SUBMISSION_ANSWERS.md): draft answers for the submission form (not submitted)
 - [ATTRIBUTION.md](ATTRIBUTION.md): sources and licences
 - [LICENSE](LICENSE): MIT
