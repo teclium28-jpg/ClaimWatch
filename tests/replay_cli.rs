@@ -166,6 +166,24 @@ fn a_replayed_check_is_offline_labelled_and_saves_one_verified_item() {
 }
 
 #[test]
+fn the_committed_synthetic_fixture_still_matches_the_current_prompt() {
+    // If the comparison prompt ever changes, regenerate it with
+    // `cargo run --example synthetic_replay -- fixtures/claimwatch/synthetic-replay.json <date>`.
+    let scratch = Scratch::new();
+    let fixture = fixtures().join("synthetic-replay.json");
+    let output = scratch
+        .offline("check", &["--replay", fixture.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(stdout.starts_with("REVIEW_ITEM_CREATED"), "{stdout}");
+    assert!(stdout.contains("Suggested edit Composition gradients can increase K2-18 b's"));
+    assert!(stdout.contains("recorded from synthetic test fixture"));
+    assert!(stdout.contains("NOT a live model response"));
+}
+
+#[test]
 fn six_simultaneous_processes_leave_exactly_one_row() {
     let scratch = Scratch::new();
     let recording = scratch.write_recording(&scratch.exact_prompt(), "synthetic test fixture");
