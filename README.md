@@ -104,6 +104,19 @@ cargo run --locked -- watch --db .\target\claimwatch-review.sqlite3 --claim k2-1
 
 Each trace line is JSON. `provider.mode` says `live`, `mocked`, or `replay`, `provider.route` says `relay` or `direct`, and `evidence` says `cached`. The trace holds no keys. It appends, so repeated runs share one history.
 
+## Offline replay
+
+`check` and `watch` accept `--replay <file>` to answer from one recorded model response. It needs no network and no key, and every output and trace line says `replay`, so it is never mistaken for a live call.
+
+```powershell
+cargo run --locked -- check --db .\target\claimwatch-review.sqlite3 --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json --replay .\path\to\recording.json
+```
+
+A recording is a small JSON file: `mode` (`replay`), `recorded_from` (`live relay`, `live gemini`, or `synthetic test fixture`), `model`, `recorded_on` (`YYYY-MM-DD`), `elapsed_ms`, `request_id`, `prompt_sha256`, and the model's `text`. `prompt_sha256` pins it to one exact prompt, so a recording cannot answer different evidence. ClaimWatch refuses it and exits 3.
+
+- **Real recordings:** `cargo run --locked --example record_live -- <seeded-db> <candidate.json> <out.json> <YYYY-MM-DD>` makes one live request through the hosted relay (`CLAIMWATCH_API_URL`) and saves the real response. It never retries.
+- **None is shipped yet.** This repository does not include a real recorded response. The tests use a recording labelled `synthetic test fixture`, which the output flags as **not a live model response**. A replay of a fixture proves the plumbing, not any model's behaviour.
+
 ## Shared Gemini access
 
 Use the hosted mode on teammate or judge PCs. Paste the deployed service's HTTPS URL into PowerShell and run the demo from the ClaimWatch folder in the same session.
