@@ -1,4 +1,5 @@
 use claimwatch::compare::provider as live_provider;
+use claimwatch::dashboard::Dashboard;
 use claimwatch::evidence::{self, EvidenceInfo, Resolved};
 use claimwatch::fetch::{Fetcher, HttpTransport, SystemClock};
 use claimwatch::gemini::{GREETING, Gemini, SMOKE_GENERATION};
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const HELP: &str = "Usage: claimwatch [--help | smoke | check ... | watch ...]\n\nCommands:\n  smoke    Verify that Gemini returns a text response.\n  check    Compare a saved pin with a newer cached excerpt and save one review item.\n           check --db <file> --claim <id> --candidate <file> [--fetch [--fetch-version <n>]] [--replay <file>]\n  watch    Re-run check on a timer, with a hard run limit, a live status line and a JSONL trace.\n           watch --db <file> --claim <id> --candidate <file> --every <secs> --max-runs <n> --trace <file> [--fetch [--fetch-version <n>]] [--replay <file>]\n\n--fetch reads the newest arXiv version of the pinned paper itself (host export.arxiv.org only, 3 s between requests). If the fetch fails it falls back to the cached --candidate and says so; --fetch-version <n> asks for exactly that version.\n--replay answers from one recorded model response, offline, with no network and no key.";
+const HELP: &str = "Usage: claimwatch [--help | smoke | check ... | watch ...]\n\nCommands:\n  smoke    Verify that Gemini returns a text response.\n  check    Compare a saved pin with a newer cached excerpt and save one review item.\n           check --db <file> --claim <id> --candidate <file> [--fetch [--fetch-version <n>]] [--replay <file>]\n  watch    Re-run check on a timer, with a hard run limit, a live status line and a JSONL trace.\n           watch --db <file> --claim <id> --candidate <file> --every <secs> --max-runs <n> --trace <file> [--fetch [--fetch-version <n>]] [--replay <file>]\n  dashboard  Serve one read-only local web page (127.0.0.1 only) over the database and trace.\n           dashboard --db <file> --trace <file> [--port <n>]\n\n--fetch reads the newest arXiv version of the pinned paper itself (host export.arxiv.org only, 3 s between requests). If the fetch fails it falls back to the cached --candidate and says so; --fetch-version <n> asks for exactly that version.\n--replay answers from one recorded model response, offline, with no network and no key.";
 
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
@@ -38,6 +39,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("check") => return check_command(&args[1..]),
         Some("watch") => return watch_command(&args[1..]),
+        Some("dashboard") => return dashboard_command(&args[1..]),
         _ => {}
     }
     match run(args.into_iter(), smoke) {
@@ -536,6 +538,62 @@ fn start_watch(args: &WatchArgs, config: &WatchConfig) -> Result<WatchSummary, S
     .map_err(|error| format!("Could not write the trace ({error})."))
 }
 
+const DEFAULT_DASHBOARD_PORT: u16 = 8787;
+
+#[derive(Debug, PartialEq, Eq)]
+struct DashboardArgs {
+    db: PathBuf,
+    trace: PathBuf,
+    port: u16,
+}
+
+fn parse_dashboard_args(args: &[String]) -> Result<DashboardArgs, String> {
+    let mut found = take_flags(args, &["--db", "--trace", "--port"], &[])?;
+    let port = match found.remove("--port") {
+        Some(text) => text
+            .parse::<u16>()
+            .map_err(|_| "--port must be a whole number from 0 to 65535.".to_owned())?,
+        None => DEFAULT_DASHBOARD_PORT,
+    };
+    Ok(DashboardArgs {
+        db: required(&mut found, "--db")?.into(),
+        trace: required(&mut found, "--trace")?.into(),
+        port,
+    })
+}
+
+/// Serves the read-only dashboard on 127.0.0.1 until Ctrl+C.
+fn dashboard_command(args: &[String]) -> ExitCode {
+    let parsed = match parse_dashboard_args(args) {
+        Ok(parsed) => parsed,
+        Err(reason) => {
+            eprintln!("{reason}\n{HELP}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    let dashboard = match Dashboard::bind(&parsed.db, &parsed.trace, parsed.port) {
+        Ok(dashboard) => dashboard,
+        Err(reason) => {
+            eprintln!("{reason}");
+            return ExitCode::from(EXIT_FAILURE);
+        }
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let handler_flag = Arc::clone(&stop);
+    if let Err(error) = ctrlc::set_handler(move || handler_flag.store(true, Ordering::SeqCst)) {
+        eprintln!("Could not install the Ctrl+C handler ({error}).");
+        return ExitCode::from(EXIT_FAILURE);
+    }
+    println!(
+        "Dashboard http://127.0.0.1:{}/ (read-only, local only). Press Ctrl+C to stop.",
+        dashboard.port()
+    );
+    let _ = std::io::stdout().flush();
+    dashboard.serve_until(&stop);
+    println!("Dashboard stopped.");
+    ExitCode::SUCCESS
+}
+
 /// Appends to the trace so repeated runs keep one history.
 fn open_trace(path: &Path) -> Result<fs::File, String> {
     if let Some(parent) = path
@@ -678,6 +736,34 @@ mod tests {
                 fetch_version: None,
             }
         );
+    }
+
+    #[test]
+    fn dashboard_options_need_a_db_and_a_trace_and_take_an_optional_port() {
+        let parsed =
+            parse_dashboard_args(&strings(&["--db", "a.sqlite3", "--trace", "t.jsonl"])).unwrap();
+        assert_eq!(
+            parsed,
+            DashboardArgs {
+                db: "a.sqlite3".into(),
+                trace: "t.jsonl".into(),
+                port: DEFAULT_DASHBOARD_PORT,
+            }
+        );
+        let with_port =
+            parse_dashboard_args(&strings(&["--port", "0", "--trace", "t", "--db", "a"])).unwrap();
+        assert_eq!(with_port.port, 0);
+        for bad in [
+            strings(&["--db", "a"]),
+            strings(&["--trace", "t"]),
+            strings(&["--db", "a", "--trace", "t", "--port", "99999"]),
+            strings(&["--db", "a", "--trace", "t", "--port", "x"]),
+            // There is deliberately no option to choose a non-loopback address.
+            strings(&["--db", "a", "--trace", "t", "--host", "0.0.0.0"]),
+            strings(&["--db", "a", "--trace", "t", "--bind", "0.0.0.0:80"]),
+        ] {
+            assert!(parse_dashboard_args(&bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

@@ -1,4 +1,5 @@
 pub mod compare;
+pub mod dashboard;
 pub mod evidence;
 pub mod fetch;
 pub mod gemini;
