@@ -8,6 +8,8 @@ ClaimWatch is a Rust CLI. It pins a draft sentence to an exact paper excerpt, co
 
 ## Build and test
 
+The live Windows demo uses `gemini-3.5-flash` through the local relay. The [offline quick start](README.md#quick-start-no-key-no-network) uses a committed recording and requires no key.
+
 ```sh
 cargo fmt --check
 cargo clippy --locked --offline --all-targets -- -D warnings

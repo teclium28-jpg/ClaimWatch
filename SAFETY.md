@@ -50,7 +50,7 @@ CLI output never echoes evidence text, and traces record requested hosts defange
 - **The "stable" case** (mass and radius fixed) is open: it needs the real abstract excerpts.
 - Without `--fetch`, ClaimWatch verifies a model's answer **against the cached quotes** and does not check that they still match arXiv. With `--fetch` the **candidate** quote is re-read from arXiv, but the baseline quote is still the cached pin.
 - **Live evidence was tried on one paper only** (arXiv 2609.04318). On 2026-11-30 arXiv's newest version of it was **v3**. ClaimWatch can verify only the v1 to v2 pair, so `--fetch` alone yields a visible review request for v3, and `--fetch-version 2` gives the verified path. If arXiv rewords the abstract, the clause is not found and the result is a review request, not an edit.
-- The live `check --fetch` and `watch --fetch` runs described in the README used a **recorded** Gemini response, so those runs proved the live **evidence** path, not a live model call.
+- The [arXiv-only watch trace](traces/watch-fetch.jsonl) pairs live evidence with a **recorded** Gemini response. The [combined live watch trace](traces/watch-live-fetch.jsonl) pairs live arXiv v2 with one live Gemini request through a loopback relay. All three ticks fetched live v2 and left one open review item. The draft's SHA-256 stayed the same.
 
 ## Reporting a problem
 

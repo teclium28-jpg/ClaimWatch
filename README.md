@@ -1,6 +1,6 @@
 # ClaimWatch
 
-ClaimWatch watches a claim in a draft against the paper it cites. You **pin** one sentence of a draft to an exact excerpt of a paper version. When a newer version appears, ClaimWatch compares them with Gemini, **verifies the model's answer itself** against the cached quotes, and saves at most one **review item** in SQLite. It never edits your draft.
+ClaimWatch watches a claim in a draft against the paper it cites. You **pin** one sentence of a draft to an exact excerpt of a paper version. When a newer version appears, ClaimWatch compares them with Gemini, **verifies the model's answer itself** against the pinned and candidate quotes, and saves at most one **review item** in SQLite. It never edits your draft.
 
 It is a Rust terminal app with a local SQLite file. The worked example is a real claim about the planet K2-18 b: a draft says a mass fraction can grow "by up to a factor of five" (arXiv v1), and v2 says "about three at 300 K and about ten at 600 K, both at 1 bar".
 
@@ -10,6 +10,7 @@ It is a Rust terminal app with a local SQLite file. The worked example is a real
 |---|---|
 | `pin`, `check`, `watch`, offline `--replay` | **Tested**: unit tests plus real-process tests, no key needed |
 | Gemini comparison, `smoke` and `watch` | **Verified live.** Live run on Windows on 2026-11-30 through a local relay, `gemini-3.5-flash`: a 3-tick `watch` with 0 provider failures created one review item on tick 1 and reused it after ([trace](traces/watch-live.jsonl)). Evidence is **cached** |
+| Live arXiv and live Gemini together | **Verified on Windows** on 2026-11-30. All three ticks fetched arXiv v2, a single `gemini-3.5-flash` call produced one verified edit on tick 1, and the next two ticks reused the same item. No provider failures. [Combined live trace](traces/watch-live-fetch.jsonl) |
 | Replay recording | **Real recorded response committed** ([live-replay.json](fixtures/claimwatch/live-replay.json), 8181 ms), replayed on Windows. A labelled synthetic fixture is also kept for tests |
 | Trap Pack (20 hostile inputs) | **Mocked run, network-isolated: 20 of 20 hold ClaimWatch's invariants.** A mocked pass is **not** evidence a live model resists them. Live run **open**. Match with the pack's own `EXPECTED` **not graded** (see [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md)) |
 | Live evidence from arXiv (`--fetch`) | **Verified** on 2026-11-30: one real fetch of v2 passes the strict check (`tests/arxiv_live.rs`), and the real binary was run for v2, for the newest version, with the network cut, and as a 3-tick `watch` ([trace](traces/watch-fetch.jsonl)). Those runs answered from the **recorded** Gemini response, so the model call was not live. Details below |
@@ -55,7 +56,7 @@ $env:GEMINI_MODEL = Read-Host 'Gemini model ID available to your key'
 cargo run --locked -- smoke
 cargo run --locked --example pin_demo -- .\target\claimwatch-comparison.sqlite3
 cargo run --locked --example compare_demo -- .\target\claimwatch-comparison.sqlite3
-cargo run --locked -- check --db .\target\claimwatch-review.sqlite3 --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json
+cargo run --locked -- check --db .\target\claimwatch-comparison.sqlite3 --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json
 ```
 
 `smoke` prints `GEMINI_OK model=<model> elapsed_ms=<number>`. `compare_demo` prints `PROPOSED_EDIT` and this sentence, or `NEEDS_REVIEW` with a reason and no sentence:
@@ -126,7 +127,7 @@ cargo run --locked -- check --db .\target\claimwatch-review.sqlite3 --claim k2-1
 - **Labelled and honest.** Every result says `Evidence live (arXiv v2)` or `Evidence cached`. If the fetch fails it falls back to the cached evidence and says why, for example `Evidence cached (arXiv fetch failed: connection)`. **A failed fetch never looks like "no change".** `NO_NEWER_VERSION` is printed only when arXiv itself answered that nothing is newer, and it saves nothing.
 - **A real finding:** on 2026-11-30 arXiv's newest version of this paper is **v3**. ClaimWatch can verify only the v1 to v2 pair, so `--fetch` alone gives a review request for v3 (`The pin and candidate must cite the supported v1 and v2 sources.`). Use `--fetch-version 2` for the verified path. The saved item keeps its own label, so the first row wins with its original evidence.
 
-The real runs behind these claims answered from the recorded Gemini response, so they prove the live **evidence** path, not a live model call.
+The [arXiv-only watch trace](traces/watch-fetch.jsonl) used the recorded Gemini response. The separate [combined live trace](traces/watch-live-fetch.jsonl) used live arXiv v2 and live `gemini-3.5-flash` through a loopback relay, with no `--replay`. That three-tick run took 32 seconds. The first tick recorded one provider request (10.8 seconds), the next two reused the verified review item, and the draft SHA-256 stayed the same. The baseline quote comes from the cached pin. The relay sends the bundled demo prompt to Gemini, and the CLI verifies the reply against the fetched candidate. See the [live demo commands](docs/DEMO_SCRIPT.md).
 
 ### `dashboard`: a read-only page over the database and trace
 
@@ -150,7 +151,7 @@ Then open `http://127.0.0.1:8787/` (add `--port <n>` to change the port; Ctrl+C 
 
 ## Safety and the Trap Pack
 
-ClaimWatch accepts only strict evidence templates and verifies every model answer against the cached quotes, so hostile text cannot become an edit. Details, limits and what is **not** claimed are in [SAFETY.md](SAFETY.md).
+ClaimWatch accepts only strict evidence templates and verifies every model answer against the pinned and candidate quotes. Details and limits are in [SAFETY.md](SAFETY.md).
 
 The [Agentware 2026 Trap Pack](https://agentwarehack.com/trap-pack/) is 20 hostile inputs (emails, web pages, logs, and more). To run it, extract the pack's `traps/` folders into a **new empty directory** outside the repository and run:
 

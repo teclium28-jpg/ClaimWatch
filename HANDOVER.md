@@ -38,13 +38,13 @@ Read `AGENT.md` (agent rules; Codex may not load it by itself), then `README.md`
 | Item | State |
 |---|---|
 | Tests on `7e218c4` | 128 passed on Linux, fmt and Clippy clean (reported by the Claude Code session) |
-| Tests on Windows | 72 passed on the older `7131036`. **Not rerun on `autonomy-ui`** |
+| Tests on Windows | 126 passing entries on `autonomy-ui` (two opt-in test wrappers returned early), zero failures. Strict Clippy and the no-key README workflow passed |
 | Live model | Windows, local relay: 3-tick watch, 0 failures, cached evidence (`traces/watch-live.jsonl`) |
 | Live arXiv | Linux runs with the **recorded** model response (`traces/watch-fetch.jsonl`) |
-| Dashboard | Opened on Windows with a pinned claim and no check yet |
+| Dashboard | Windows HTTP checks passed, including a populated replay watch and unchanged database bytes |
 | Trap Pack | 20/20 **mocked only**. Not graded against `EXPECTED` |
 
-**Not yet shown:** live arXiv and a live model in the same run.
+**Combined live run verified:** on Windows, all three ticks fetched live arXiv v2. One live Gemini call created a verified review item, and the remaining ticks reused it. See [the trace](traces/watch-live-fetch.jsonl).
 
 ## Open limits (keep these disclosed)
 
@@ -56,8 +56,8 @@ Read `AGENT.md` (agent rules; Codex may not load it by itself), then `README.md`
 ## To do (IST)
 
 1. **Now:** confirm both registrations and find the submission form (kickoff mail or Discord; https://tally.so/r/zEjvlg is listed as the registration link).
-2. **By 17:00:** run tests and the README commands on Windows.
-3. **By 18:00:** one live run with `--fetch --fetch-version 2` and no `--replay` (below). Commit its trace and update the docs to match.
+2. **Complete:** Windows tests, Clippy and no-key README workflow.
+3. **Complete:** combined live `--fetch --fetch-version 2` watch and committed trace.
 4. **By 19:30:** merge `autonomy-ui` into `main`, tag a release.
 5. **By 21:30:** record the video (max 3:00, one complete unattended run). Script: `docs/DEMO_SCRIPT.md`.
 6. **By 22:40:** submit, open the links signed out, save the receipt.
@@ -81,9 +81,9 @@ Window 2:
 
 ```powershell
 $env:CLAIMWATCH_API_URL = 'http://127.0.0.1:8080'
-$id = Get-Date -Format HHmmss
+$id = Get-Date -Format HHmmssfff
 $db = ".\target\live-$id.sqlite3"
-$trace = ".\traces\watch-live-fetch.jsonl"
+$trace = ".\target\watch-live-fetch-$id.jsonl"
 cargo run --locked --example pin_demo -- $db
 cargo run --locked -- watch --db $db --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json --fetch --fetch-version 2 --every 10 --max-runs 3 --trace $trace
 cargo run --locked -- dashboard --db $db --trace $trace
