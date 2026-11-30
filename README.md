@@ -13,6 +13,7 @@ It is a Rust terminal app with a local SQLite file. The worked example is a real
 | Replay recording | **Real recorded response committed** ([live-replay.json](fixtures/claimwatch/live-replay.json), 8181 ms), replayed on Windows. A labelled synthetic fixture is also kept for tests |
 | Trap Pack (20 hostile inputs) | **Mocked run, network-isolated: 20 of 20 hold ClaimWatch's invariants.** A mocked pass is **not** evidence a live model resists them. Live run **open**. Match with the pack's own `EXPECTED` **not graded** (see [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md)) |
 | Live evidence from arXiv (`--fetch`) | **Verified** on 2026-11-30: one real fetch of v2 passes the strict check (`tests/arxiv_live.rs`), and the real binary was run for v2, for the newest version, with the network cut, and as a 3-tick `watch` ([trace](traces/watch-fetch.jsonl)). Those runs answered from the **recorded** Gemini response, so the model call was not live. Details below |
+| Dashboard (`claimwatch dashboard`) | **Tested**: unit tests, real-process tests (including the kernel's socket table showing it listens on `127.0.0.1` only, and Ctrl+C), two mutation checks (unescaped `<`, binding to all interfaces), and a look at it in Chromium on desktop, mobile and dark. Not tried on other browsers or on Windows. Details below |
 | "Stable" case (mass and radius fixed) | **Open**: not built. arXiv is reachable now, so the abstracts can be fetched, but there is no stable-case fixture or check yet |
 | Hosted relay | **Optional and not deployed.** No live relay URL exists for this release |
 
@@ -126,6 +127,19 @@ cargo run --locked -- check --db .\target\claimwatch-review.sqlite3 --claim k2-1
 - **A real finding:** on 2026-11-30 arXiv's newest version of this paper is **v3**. ClaimWatch can verify only the v1 to v2 pair, so `--fetch` alone gives a review request for v3 (`The pin and candidate must cite the supported v1 and v2 sources.`). Use `--fetch-version 2` for the verified path. The saved item keeps its own label, so the first row wins with its original evidence.
 
 The real runs behind these claims answered from the recorded Gemini response, so they prove the live **evidence** path, not a live model call.
+
+### `dashboard`: a read-only page over the database and trace
+
+```powershell
+cargo run --locked -- dashboard --db .\target\claimwatch-review.sqlite3 --trace .\traces\watch-fetch.jsonl
+```
+
+Then open `http://127.0.0.1:8787/` (add `--port <n>` to change the port; Ctrl+C stops it). One page shows, for each pinned claim, the **pinned sentence**, the **old and new quotes with source links**, the **suggested edit or the review reason**, the **review state**, the **evidence** (`live` or `cached`) behind each item, the **last successful check**, and the **recent ticks** from the trace, each labelled `live`, `cached` or `replay`. It reloads itself every 5 seconds.
+
+- **Local only.** It binds to `127.0.0.1` and there is no option to bind anything else. A request whose `Host` header is not the loopback address is refused (a DNS-rebinding guard).
+- **Read-only.** SQLite is opened read-only, and a missing database is reported, never created. The page has no forms, buttons, inputs, scripts or key handling, and it only answers `GET /`.
+- **Safe to show.** Every stored string is HTML-escaped (and bidirectional-override characters are dropped). Source links are only made for real arXiv abstract URLs. There are no external scripts, fonts or images, and a strict `Content-Security-Policy` backs that up. Draft paths show the file name only.
+- **Calm when empty.** An empty database, a missing one, a database with no review table, an older database without evidence labels, and a missing trace all render a plain message.
 
 ### Offline replay
 

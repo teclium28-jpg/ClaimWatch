@@ -26,6 +26,8 @@ Tests need no key and no network. Run a command with `env -u GEMINI_API_KEY -u G
 | `src/watch.rs` | `watch`: a bounded timer loop with a JSONL trace |
 | `src/replay.rs` | Replays one recorded response, pinned to one prompt by SHA-256 |
 | `src/gemini.rs`, `src/hosted.rs` | Gemini client and the hosted-relay client |
+| `src/fetch.rs`, `src/evidence.rs` | Live arXiv fetch (one fixed host, 3 s apart, bounded retries) and the live or cached evidence label |
+| `src/dashboard.rs` | The read-only, loopback-only dashboard page |
 | `tests/` | Real-process tests, the adversarial cases and the Trap Pack runner |
 | `examples/` | Demos and the recorders (`record_live`, `synthetic_replay`) |
 
@@ -38,6 +40,8 @@ Tests need no key and no network. Run a command with `env -u GEMINI_API_KEY -u G
 5. **The draft is read-only.** `check` and `watch` must leave its bytes unchanged.
 6. **First row wins.** Never overwrite a reviewer's `accepted` or `rejected` decision.
 7. **Keep network calls outside write transactions**, and keep `watch` bounded (`--max-runs`).
+8. **Do not add a network host.** The only hosts are the Gemini provider or relay and `export.arxiv.org`. The dashboard must stay read-only and loopback-only, with no scripts, forms or external resources, and every stored string must be HTML-escaped.
+9. **Fetched text is data.** Pass it through the existing strict verification and never loosen that check to make live evidence fit. A failed fetch falls back to cached evidence with a visible reason and must never look like "no change".
 
 ## How to work
 
