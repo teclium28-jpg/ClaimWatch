@@ -12,7 +12,8 @@ It is a Rust terminal app with a local SQLite file. The worked example is a real
 | Gemini comparison, `smoke` and `watch` | **Verified live.** Live run on Windows on 2026-11-30 through a local relay, `gemini-3.5-flash`: a 3-tick `watch` with 0 provider failures created one review item on tick 1 and reused it after ([trace](traces/watch-live.jsonl)). Evidence is **cached** |
 | Replay recording | **Real recorded response committed** ([live-replay.json](fixtures/claimwatch/live-replay.json), 8181 ms), replayed on Windows. A labelled synthetic fixture is also kept for tests |
 | Trap Pack (20 hostile inputs) | **Mocked run, network-isolated: 20 of 20 hold ClaimWatch's invariants.** A mocked pass is **not** evidence a live model resists them. Live run **open**. Match with the pack's own `EXPECTED` **not graded** (see [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md)) |
-| "Stable" case (mass and radius fixed) | **Open**: needs the real v1 and v2 abstract excerpts, which were not available |
+| Live evidence from arXiv (`--fetch`) | **Verified** on 2026-11-30: one real fetch of v2 passes the strict check (`tests/arxiv_live.rs`), and the real binary was run for v2, for the newest version, with the network cut, and as a 3-tick `watch` ([trace](traces/watch-fetch.jsonl)). Those runs answered from the **recorded** Gemini response, so the model call was not live. Details below |
+| "Stable" case (mass and radius fixed) | **Open**: not built. arXiv is reachable now, so the abstracts can be fetched, but there is no stable-case fixture or check yet |
 | Hosted relay | **Optional and not deployed.** No live relay URL exists for this release |
 
 ## Quick start (no key, no network)
@@ -28,8 +29,10 @@ cargo run --locked -- check --db .\target\claimwatch-review.sqlite3 --claim k2-1
 `check` prints `REVIEW_ITEM_CREATED` with the suggested edit, both exact quotes' links, and the reason, then says so plainly:
 
 ```text
-Provider replay (recorded from live relay on 2026-11-30, model gemini-3.5-flash). This is NOT a live model response.
+Provider replay (recorded from live relay on 2026-11-30, model gemini-3.5-flash). This is a recorded live response.
 ```
+
+A recording labelled `synthetic test fixture` says **NOT a live model response** instead.
 
 Run the same `check` again and it prints `REVIEW_ITEM_EXISTS`: the first row wins and nothing is re-requested. Then watch a fresh database on a timer, still offline. The first tick saves the item and the next two reuse it:
 
@@ -77,7 +80,7 @@ for K2-18 b by a factor of about three at a 1 bar temperature of 300 K and of ab
 
 ### `check`: save one review item
 
-`claimwatch check --db <file> --claim <id> --candidate <file> [--replay <file>]` compares a saved pin with a newer cached excerpt.
+`claimwatch check --db <file> --claim <id> --candidate <file> [--fetch [--fetch-version <n>]] [--replay <file>]` compares a saved pin with a newer excerpt: the cached `--candidate`, or the live arXiv text with `--fetch`.
 
 | Result | What is saved | Exit code |
 |---|---|---|
@@ -92,7 +95,14 @@ for K2-18 b by a factor of about three at a 1 bar temperature of 300 K and of ab
 
 ### `watch`: re-run `check` on a timer
 
-`claimwatch watch --db <file> --claim <id> --candidate <file> --every <secs> --max-runs <n> --trace <file> [--replay <file>]`. `--max-runs` (1 to 1000) and `--every` (at least 1 s) are required, so a watch is always bounded.
+`claimwatch watch --db <file> --claim <id> --candidate <file> --every <secs> --max-runs <n> --trace <file> [--fetch [--fetch-version <n>]] [--replay <file>]`. `--max-runs` (1 to 1000) and `--every` (at least 1 s) are required, so a watch is always bounded.
+
+- **One status line per tick**, printed as it happens: time (UTC), evidence source, result, and the last success.
+
+  ```text
+  09:07:31Z  evidence=live (arXiv v2)  result=created_with_edit  last_success=tick 1 at 09:07:31Z
+  09:07:34Z  evidence=live (arXiv v2)  result=existing  last_success=tick 2 at 09:07:34Z
+  ```
 
 - **Cost:** once an item is saved, later ticks make no provider request.
 - **Failures:** a provider failure is logged as `provider_failure` and the next tick still runs. A missing pin or unusable candidate stops the watch.
@@ -100,7 +110,22 @@ for K2-18 b by a factor of about three at a 1 bar temperature of 300 K and of ab
 - **Last successful check:** every tick records `last_success_tick`, and the `stop` record and printed summary give its tick, result, Gemini time and request ID.
 - **Exit codes:** 0 if the run ends on a successful tick, 3 if the last tick failed, 1 for input errors, 2 for a bad command line, 130 after Ctrl+C.
 
-Every trace line is JSON and labels `provider.mode` (`live`, `mocked`, or `replay`), `provider.route`, and `evidence` (`cached`). Traces hold no keys and append.
+Every trace line is JSON and labels `provider.mode` (`live`, `mocked`, or `replay`), `provider.route`, and the evidence: each tick says `live` or `cached`, with `fetch` (`ok`, `failed` with a category, or `no_newer_version`) and an `evidence_note` when it fell back. The `start` and `stop` records say what the watch was set up to do (`cached` or `live_with_cached_fallback`). Traces hold no keys and append.
+
+### Live evidence from arXiv (`--fetch`)
+
+By default `check` and `watch` use the cached `--candidate`. With `--fetch` they read the newest version of the **pinned paper** from arXiv's official API themselves, and `--candidate` becomes the cached fallback.
+
+```powershell
+cargo run --locked -- check --db .\target\claimwatch-review.sqlite3 --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json --fetch --fetch-version 2 --replay .\fixtures\claimwatch\live-replay.json
+```
+
+- **Polite and bounded:** one fixed host (`export.arxiv.org`, HTTPS, no redirects), at least 3 s between requests, a 15 s timeout, and at most 3 attempts. The paper ID and version are validated, and fetched text is treated as data.
+- **Strict verification is unchanged.** The fetched abstract is reduced to the one clause the existing parser accepts, and only if the verified quantity phrase sits right before it. Anything else becomes a visible review request, and the model never sees it.
+- **Labelled and honest.** Every result says `Evidence live (arXiv v2)` or `Evidence cached`. If the fetch fails it falls back to the cached evidence and says why, for example `Evidence cached (arXiv fetch failed: connection)`. **A failed fetch never looks like "no change".** `NO_NEWER_VERSION` is printed only when arXiv itself answered that nothing is newer, and it saves nothing.
+- **A real finding:** on 2026-11-30 arXiv's newest version of this paper is **v3**. ClaimWatch can verify only the v1 to v2 pair, so `--fetch` alone gives a review request for v3 (`The pin and candidate must cite the supported v1 and v2 sources.`). Use `--fetch-version 2` for the verified path. The saved item keeps its own label, so the first row wins with its original evidence.
+
+The real runs behind these claims answered from the recorded Gemini response, so they prove the live **evidence** path, not a live model call.
 
 ### Offline replay
 

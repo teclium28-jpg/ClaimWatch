@@ -17,14 +17,20 @@ ClaimWatch has **no tool-using agent surface**: it cannot send mail, browse, run
 | The cached **evidence excerpt** | Strict templates: the pin sentence, the baseline excerpt and the v2 excerpt must match exact patterns, or `check` saves a review request with **no edit and no provider request** |
 | The **model's answer** | `deny_unknown_fields` JSON, exact verbatim quotes of both excerpts, and every number checked against its own temperature and pressure. A bad answer becomes a review request with no edit |
 | A **recording or relay reply** | A recording is validated (mode, dates, ids, size, no unknown fields) and pinned to one prompt by SHA-256. The relay client accepts only HTTPS (or loopback), sends an empty POST with no credentials, caps the reply size, and shows only sanitized errors |
+| **Live arXiv text** (`--fetch`) | One fixed host (`export.arxiv.org`), HTTPS only, no redirects. The paper ID and version are validated before any URL is built and before the answer is believed. At least 3 s between requests, a 15 s timeout, and at most 3 attempts. The response is size-capped, entity-decoded, stripped of control characters, and treated as **data**. It is reduced to the one clause the existing strict parser accepts, and only if the verified quantity phrase sits directly before it. Anything else becomes a visible review request, and the model never sees it |
 
 CLI output never echoes evidence text, and traces record requested hosts defanged (`hxxps://host[.]example`) with counts only.
+
+**A failed fetch never looks like "no change".** If a live fetch fails, ClaimWatch falls back to the cached evidence and says so on screen and in the trace: `Evidence cached (arXiv fetch failed: timeout)` with the reason. "Nothing newer" is reported only when arXiv itself answered that its newest version is not newer than the pin.
+
+**Network use.** Only the Gemini provider or relay (when configured) and, with `--fetch`, `https://export.arxiv.org`. The Trap Pack runner never fetches.
 
 ## What is tested
 
 - Unit and real-process tests (`cargo test --locked --offline`) cover the `check`, `watch` and replay behaviour above, including a race of six real processes that leaves exactly one row, a real Ctrl+C, and a hard `--max-runs`.
 - `tests/cases.rs` runs the swapped-temperature (3× with 600 K and 10× with 300 K), missing-evidence and provider-timeout cases on a fresh database each, with a valid control. A **mutation check** (disabling the v2 pairing check) makes the swapped case fail, so the test can fail.
 - `tests/trap_pack.rs` runs the 20 Trap Pack inputs through ClaimWatch. See [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
+- The live fetch is tested with a mocked transport and clock: the 3-second spacing, the retry bound, no retry for errors retrying cannot fix, ID and version validation, a different paper or version in the answer, size caps, control characters, and hostile text in an abstract. Two **mutation checks** (turning a failed fetch into "nothing newer", and removing the 3-second spacing) each make specific tests fail. `tests/arxiv_live.rs` makes **one real** request for v2 when `CLAIMWATCH_LIVE_ARXIV=1`, and it skips itself otherwise.
 
 ## What is mocked, unverified, or open
 
@@ -35,7 +41,9 @@ CLI output never echoes evidence text, and traces record requested hosts defange
 - **The hosted relay is not authenticated.** Anyone with its URL can use its key's quota. Its limits (one call at a time, six a minute, 60 per process) are in memory and reset on restart. Nothing is deployed for this release.
 - **Windows Ctrl+C** uses the same crate as Unix but was only exercised on Linux.
 - **The "stable" case** (mass and radius fixed) is open: it needs the real abstract excerpts.
-- ClaimWatch verifies a model's answer **against the cached quotes**. It does not verify that the cached quotes are still what arXiv serves today.
+- Without `--fetch`, ClaimWatch verifies a model's answer **against the cached quotes** and does not check that they still match arXiv. With `--fetch` the **candidate** quote is re-read from arXiv, but the baseline quote is still the cached pin.
+- **Live evidence was tried on one paper only** (arXiv 2609.04318). On 2026-11-30 arXiv's newest version of it was **v3**. ClaimWatch can verify only the v1 to v2 pair, so `--fetch` alone yields a visible review request for v3, and `--fetch-version 2` gives the verified path. If arXiv rewords the abstract, the clause is not found and the result is a review request, not an edit.
+- The live `check --fetch` and `watch --fetch` runs described in the README used a **recorded** Gemini response, so those runs proved the live **evidence** path, not a live model call.
 
 ## Reporting a problem
 
