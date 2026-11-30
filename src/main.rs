@@ -1,6 +1,7 @@
 use claimwatch::gemini::{GREETING, Gemini, SMOKE_GENERATION};
 use claimwatch::hosted;
 use claimwatch::pin::{SourceExcerpt, load_source};
+use claimwatch::replay::{self, Recording};
 use claimwatch::review::{self, CheckError, CheckStatus, Checked};
 use claimwatch::watch::{
     ProviderInfo, StopReason, WatchConfig, WatchEnv, WatchSummary, watch as run_watch,
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const HELP: &str = "Usage: claimwatch [--help | smoke | check ... | watch ...]\n\nCommands:\n  smoke    Verify that Gemini returns a text response.\n  check    Compare a saved pin with a newer cached excerpt and save one review item.\n           check --db <file> --claim <id> --candidate <file>\n  watch    Re-run check on a timer, with a hard run limit and a JSONL trace.\n           watch --db <file> --claim <id> --candidate <file> --every <secs> --max-runs <n> --trace <file>";
+const HELP: &str = "Usage: claimwatch [--help | smoke | check ... | watch ...]\n\nCommands:\n  smoke    Verify that Gemini returns a text response.\n  check    Compare a saved pin with a newer cached excerpt and save one review item.\n           check --db <file> --claim <id> --candidate <file> [--replay <file>]\n  watch    Re-run check on a timer, with a hard run limit and a JSONL trace.\n           watch --db <file> --claim <id> --candidate <file> --every <secs> --max-runs <n> --trace <file> [--replay <file>]\n\n--replay answers from one recorded model response, offline, with no network and no key.";
 
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
@@ -124,9 +125,11 @@ struct CheckArgs {
     db: PathBuf,
     claim: String,
     candidate: PathBuf,
+    /// A recorded model response to answer from, instead of a live provider.
+    replay: Option<PathBuf>,
 }
 
-const CHECK_FLAGS: [&str; 3] = ["--db", "--claim", "--candidate"];
+const CHECK_FLAGS: [&str; 4] = ["--db", "--claim", "--candidate", "--replay"];
 
 fn parse_check_args(args: &[String]) -> Result<CheckArgs, String> {
     let mut found = take_flags(args, &CHECK_FLAGS)?;
@@ -134,7 +137,26 @@ fn parse_check_args(args: &[String]) -> Result<CheckArgs, String> {
         db: required(&mut found, "--db")?.into(),
         claim: required(&mut found, "--claim")?,
         candidate: required(&mut found, "--candidate")?.into(),
+        replay: found.remove("--replay").map(PathBuf::from),
     })
+}
+
+fn load_replay(path: Option<&Path>) -> Result<Option<Recording>, String> {
+    path.map(|path| replay::load(path).map_err(|error| error.to_string()))
+        .transpose()
+}
+
+/// Says plainly that a replay is not a live call, and whether it was ever live.
+fn replay_note(recording: &Recording) -> String {
+    let kind = if recording.is_live_recording() {
+        "a recorded live response"
+    } else {
+        "NOT a live model response"
+    };
+    format!(
+        "Provider replay (recorded from {} on {}, model {}). This is {kind}.",
+        recording.recorded_from, recording.recorded_on, recording.model
+    )
 }
 
 fn check_command(args: &[String]) -> ExitCode {
@@ -145,9 +167,25 @@ fn check_command(args: &[String]) -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    match run_check(&parsed, review::check) {
+    let recording = match load_replay(parsed.replay.as_deref()) {
+        Ok(recording) => recording,
+        Err(reason) => {
+            eprintln!("{reason}");
+            return ExitCode::from(EXIT_FAILURE);
+        }
+    };
+    let result = match &recording {
+        Some(recording) => run_check(&parsed, |db, claim, candidate| {
+            review::check_with(db, claim, candidate, recording.provider())
+        }),
+        None => run_check(&parsed, review::check),
+    };
+    match result {
         Ok(output) => {
             println!("{output}");
+            if let Some(recording) = &recording {
+                println!("{}", replay_note(recording));
+            }
             ExitCode::SUCCESS
         }
         Err((reason, code)) => {
@@ -216,13 +254,14 @@ struct WatchArgs {
     trace: PathBuf,
 }
 
-const WATCH_FLAGS: [&str; 6] = [
+const WATCH_FLAGS: [&str; 7] = [
     "--db",
     "--claim",
     "--candidate",
     "--every",
     "--max-runs",
     "--trace",
+    "--replay",
 ];
 
 fn parse_watch_args(args: &[String]) -> Result<WatchArgs, String> {
@@ -238,6 +277,7 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, String> {
             db: required(&mut found, "--db")?.into(),
             claim: required(&mut found, "--claim")?,
             candidate: required(&mut found, "--candidate")?.into(),
+            replay: found.remove("--replay").map(PathBuf::from),
         },
         every: Duration::from_secs(every),
         max_runs,
@@ -249,6 +289,8 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, String> {
 /// the live provider (the hosted relay or local Gemini variables).
 struct LiveEnv {
     stop: Arc<AtomicBool>,
+    /// When set, every tick answers from this recording and never touches the network.
+    replay: Option<Recording>,
 }
 
 impl WatchEnv for LiveEnv {
@@ -258,7 +300,10 @@ impl WatchEnv for LiveEnv {
         claim_id: &str,
         candidate: SourceExcerpt,
     ) -> Result<Checked, CheckError> {
-        review::check(db, claim_id, candidate)
+        match &self.replay {
+            Some(recording) => review::check_with(db, claim_id, candidate, recording.provider()),
+            None => review::check(db, claim_id, candidate),
+        }
     }
 
     fn now(&mut self) -> u64 {
@@ -318,12 +363,21 @@ fn start_watch(args: &WatchArgs, config: &WatchConfig) -> Result<WatchSummary, S
     let handler_flag = Arc::clone(&stop);
     ctrlc::set_handler(move || handler_flag.store(true, Ordering::SeqCst))
         .map_err(|error| format!("Could not install the Ctrl+C handler ({error})."))?;
-    let provider = ProviderInfo {
-        mode: "live",
-        route: if hosted::configured_url().is_some() {
-            "relay"
-        } else {
-            "direct"
+    let replay = load_replay(args.check.replay.as_deref())?;
+    let provider = match &replay {
+        Some(recording) => ProviderInfo {
+            mode: "replay",
+            route: "file",
+            detail: Some(recording.detail()),
+        },
+        None => ProviderInfo {
+            mode: "live",
+            route: if hosted::configured_url().is_some() {
+                "relay"
+            } else {
+                "direct"
+            },
+            detail: None,
         },
     };
     run_watch(
@@ -331,7 +385,7 @@ fn start_watch(args: &WatchArgs, config: &WatchConfig) -> Result<WatchSummary, S
         config,
         &candidate,
         &provider,
-        &mut LiveEnv { stop },
+        &mut LiveEnv { stop, replay },
         &mut trace,
     )
     .map_err(|error| format!("Could not write the trace ({error})."))
@@ -471,8 +525,75 @@ mod tests {
                 db: "a.sqlite3".into(),
                 claim: "c1".into(),
                 candidate: "v2.json".into(),
+                replay: None,
             }
         );
+    }
+
+    #[test]
+    fn an_optional_replay_file_is_accepted_by_check_and_watch() {
+        let check = parse_check_args(&strings(&[
+            "--db",
+            "a",
+            "--claim",
+            "c",
+            "--candidate",
+            "f",
+            "--replay",
+            "r.json",
+        ]))
+        .unwrap();
+        assert_eq!(check.replay, Some(PathBuf::from("r.json")));
+        let watch = parse_watch_args(&strings(&[
+            "--db",
+            "a",
+            "--claim",
+            "c",
+            "--candidate",
+            "f",
+            "--every",
+            "5",
+            "--max-runs",
+            "2",
+            "--trace",
+            "t",
+            "--replay",
+            "r.json",
+        ]))
+        .unwrap();
+        assert_eq!(watch.check.replay, Some(PathBuf::from("r.json")));
+        assert!(
+            parse_check_args(&strings(&[
+                "--db",
+                "a",
+                "--claim",
+                "c",
+                "--candidate",
+                "f",
+                "--replay",
+                "x",
+                "--replay",
+                "y",
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_replay_note_says_when_it_is_not_a_live_response() {
+        let mut recording = claimwatch::replay::load(&{
+            let path = std::env::temp_dir().join(format!("cw-note-{}.json", std::process::id()));
+            std::fs::write(
+                &path,
+                r#"{"mode":"replay","recorded_from":"synthetic test fixture","model":"m","recorded_on":"2026-11-30","elapsed_ms":1,"request_id":"a-1","prompt_sha256":"0000000000000000000000000000000000000000000000000000000000000000","text":"{}"}"#,
+            )
+            .unwrap();
+            path
+        })
+        .unwrap();
+        assert!(replay_note(&recording).contains("NOT a live model response"));
+        recording.recorded_from = "live relay".into();
+        assert!(replay_note(&recording).contains("a recorded live response"));
     }
 
     #[test]
@@ -561,6 +682,7 @@ mod tests {
             db: dir.join("c.sqlite3"),
             claim: "c".into(),
             candidate,
+            replay: None,
         };
         let (reason, code) = run_check(&args, |_, _, _| {
             Err(CheckError::Provider(GeminiError::Timeout))

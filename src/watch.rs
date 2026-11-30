@@ -75,12 +75,14 @@ impl WatchConfig {
 }
 
 /// Labels written into every trace so a reader can tell live from mocked runs.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ProviderInfo {
     /// `live`, `mocked`, or `replay`.
     pub mode: &'static str,
-    /// `relay`, `direct`, or `none`.
+    /// `relay`, `direct`, `file`, or `none`.
     pub route: &'static str,
+    /// Extra labels, such as where and when a replayed response was recorded.
+    pub detail: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,12 +146,16 @@ pub fn watch<E: WatchEnv, W: Write>(
     env: &mut E,
     trace: &mut W,
 ) -> io::Result<WatchSummary> {
+    let mut provider_labels = json!({"mode": provider.mode, "route": provider.route});
+    if let Some(detail) = &provider.detail {
+        provider_labels["detail"] = detail.clone();
+    }
     let record = |event: &str, at: u64| {
         json!({
             "event": event,
             "at": at,
             "claim_id": config.claim_id,
-            "provider": {"mode": provider.mode, "route": provider.route},
+            "provider": provider_labels,
             "evidence": "cached",
         })
     };
@@ -283,6 +289,7 @@ mod tests {
     const LIVE_RELAY: ProviderInfo = ProviderInfo {
         mode: "live",
         route: "relay",
+        detail: None,
     };
 
     struct FakeEnv {
@@ -531,6 +538,42 @@ mod tests {
         assert_eq!(tick["tick"], 1);
         assert_eq!(tick["review_items"], 0);
         assert_eq!(lines[2]["review_items"], 1);
+    }
+
+    #[test]
+    fn a_replay_detail_is_recorded_on_every_trace_line() {
+        let space = Workspace::new();
+        let mut env = FakeEnv::new(vec![Ok(good_answer())]);
+        let replay = ProviderInfo {
+            mode: "replay",
+            route: "file",
+            detail: Some(json!({"recorded_from": "synthetic test fixture"})),
+        };
+        let mut db = space.db();
+        let mut trace = Vec::new();
+        watch(
+            &mut db,
+            &config(2),
+            &candidate(),
+            &replay,
+            &mut env,
+            &mut trace,
+        )
+        .unwrap();
+        let lines: Vec<Value> = String::from_utf8(trace)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(lines.len() >= 3);
+        for line in &lines {
+            assert_eq!(line["provider"]["mode"], "replay");
+            assert_eq!(line["provider"]["route"], "file");
+            assert_eq!(
+                line["provider"]["detail"]["recorded_from"],
+                "synthetic test fixture"
+            );
+        }
     }
 
     #[test]
