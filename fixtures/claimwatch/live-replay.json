@@ -1,0 +1,10 @@
+{
+  "elapsed_ms": 8181,
+  "mode": "replay",
+  "model": "gemini-3.5-flash",
+  "prompt_sha256": "c025a5be13c451303f5a42d36ee22114b73918e5fbf2d0100b1b8fb23653c2c5",
+  "recorded_from": "live relay",
+  "recorded_on": "2026-11-30",
+  "request_id": "1796026203154-1",
+  "text": "{\n  \"v1\": {\n    \"planet\": \"K2-18 b\",\n    \"quantity\": \"maximum hydrogen-helium mass fraction\",\n    \"qualifier\": \"up_to\",\n    \"multiplier\": 5,\n    \"quote\": \"the maximum hydrogen-helium (H-He) mass fraction can increase by up to a factor of five for K2-18 b.\"\n  },\n  \"v2\": {\n    \"planet\": \"K2-18 b\",\n    \"quantity\": \"maximum hydrogen-helium mass fraction\",\n    \"quote\": \"the maximum hydrogen-helium (H-He) mass fraction can increase significantly: for K2-18 b by a factor of about three at a 1 bar temperature of 300 K and of about ten at 600 K\",\n    \"results\": [\n      {\n        \"qualifier\": \"about\",\n        \"multiplier\": 3,\n        \"temperature_k\": 300,\n        \"pressure_bar\": 1\n      },\n      {\n        \"qualifier\": \"about\",\n        \"multiplier\": 10,\n        \"temperature_k\": 600,\n        \"pressure_bar\": 1\n      }\n    ]\n  }\n}"
+}
