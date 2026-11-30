@@ -9,8 +9,8 @@ It is a Rust terminal app with a local SQLite file. The worked example is a real
 | Area | State |
 |---|---|
 | `pin`, `check`, `watch`, offline `--replay` | **Tested**: unit tests plus real-process tests, no key needed |
-| Gemini comparison and `smoke` | **Verified earlier** against a live relay (`PROPOSED_EDIT`, about 10 s). **Not re-run for this release**: no provider was available |
-| Replay recording | **Mechanism tested.** The only recording shipped is a **synthetic fixture** and is labelled so. **No real recorded model response is committed** |
+| Gemini comparison, `smoke` and `watch` | **Verified live.** Live run on Windows on 2026-11-30 through a local relay, `gemini-3.5-flash`: a 3-tick `watch` with 0 provider failures created one review item on tick 1 and reused it after ([trace](traces/watch-live.jsonl)). Evidence is **cached** |
+| Replay recording | **Real recorded response committed** ([live-replay.json](fixtures/claimwatch/live-replay.json), 8181 ms), replayed on Windows. A labelled synthetic fixture is also kept for tests |
 | Trap Pack (20 hostile inputs) | **Mocked run, network-isolated: 20 of 20 hold ClaimWatch's invariants.** A mocked pass is **not** evidence a live model resists them. Live run **open**. Match with the pack's own `EXPECTED` **not graded** (see [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md)) |
 | "Stable" case (mass and radius fixed) | **Open**: needs the real v1 and v2 abstract excerpts, which were not available |
 | Hosted relay | **Optional and not deployed.** No live relay URL exists for this release |
@@ -22,20 +22,20 @@ You need [Rust](https://rustup.rs). On macOS or Linux use `/` instead of `\` in 
 ```powershell
 cargo test --locked
 cargo run --locked --example pin_demo -- .\target\claimwatch-review.sqlite3
-cargo run --locked -- check --db .\target\claimwatch-review.sqlite3 --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json --replay .\fixtures\claimwatch\synthetic-replay.json
+cargo run --locked -- check --db .\target\claimwatch-review.sqlite3 --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json --replay .\fixtures\claimwatch\live-replay.json
 ```
 
 `check` prints `REVIEW_ITEM_CREATED` with the suggested edit, both exact quotes' links, and the reason, then says so plainly:
 
 ```text
-Provider replay (recorded from synthetic test fixture on 2026-11-30, model synthetic-fixture). This is NOT a live model response.
+Provider replay (recorded from live relay on 2026-11-30, model gemini-3.5-flash). This is NOT a live model response.
 ```
 
 Run the same `check` again and it prints `REVIEW_ITEM_EXISTS`: the first row wins and nothing is re-requested. Then watch a fresh database on a timer, still offline. The first tick saves the item and the next two reuse it:
 
 ```powershell
 cargo run --locked --example pin_demo -- .\target\claimwatch-watch.sqlite3
-cargo run --locked -- watch --db .\target\claimwatch-watch.sqlite3 --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json --every 1 --max-runs 3 --trace .\traces\watch-demo.jsonl --replay .\fixtures\claimwatch\synthetic-replay.json
+cargo run --locked -- watch --db .\target\claimwatch-watch.sqlite3 --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json --every 1 --max-runs 3 --trace .\traces\watch-demo.jsonl --replay .\fixtures\claimwatch\live-replay.json
 ```
 
 ## Use it live

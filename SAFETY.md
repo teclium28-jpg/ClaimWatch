@@ -31,7 +31,7 @@ CLI output never echoes evidence text, and traces record requested hosts defange
 - **The Trap Pack run is mocked.** No model was called. It shows that ClaimWatch's parsers and verifier contain hostile text, inside a network namespace that could not reach the internet. **It is not evidence that any live model resists these inputs.**
 - **Not graded against the pack's expectations.** `EXPECTED.md` and `manifest.json` were deliberately never read, so a match with the pack's own grader is unknown.
 - **No live Trap Pack run.** It needs a live provider, and it would also need a way to put hostile text in the prompt, because the parsers stop it first.
-- **No real recorded response is committed.** The shipped recording is a labelled synthetic fixture.
+- **One real recorded response is committed** (`fixtures/claimwatch/live-replay.json`). It covers a single claim with cached evidence. `synthetic-replay.json` is a labelled synthetic fixture.
 - **The hosted relay is not authenticated.** Anyone with its URL can use its key's quota. Its limits (one call at a time, six a minute, 60 per process) are in memory and reset on restart. Nothing is deployed for this release.
 - **Windows Ctrl+C** uses the same crate as Unix but was only exercised on Linux.
 - **The "stable" case** (mass and radius fixed) is open: it needs the real abstract excerpts.

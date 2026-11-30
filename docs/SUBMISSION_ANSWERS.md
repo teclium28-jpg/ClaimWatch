@@ -58,10 +58,10 @@ ClaimWatch has no tool-using agent surface: it cannot send mail, browse or run c
 
 | Area | State |
 |---|---|
-| `check`, `watch` and `--replay` | **Tested** by unit tests and real-process tests, with no key needed. `cargo test --locked` passes (73 tests; the Trap Pack runner is one of them and skips itself unless the pack is supplied) |
-| A clean checkout | **Verified on Linux**: a fresh clone followed only the README's no-key quick start (with `/` paths) and ran end to end. The PowerShell form of the commands was **not executed**, because no Windows machine was available |
-| Live Gemini comparison | **Verified in an earlier session** through a hosted relay: `PROPOSED_EDIT` with the correct 3× at 300 K and 10× at 600 K, about 10.6 s. **Not re-run for this release**, because no provider was available |
-| Recorded real model response | **Not shipped.** The only replay file is a labelled **synthetic fixture** |
+| `check`, `watch` and `--replay` | **Tested** by unit tests and real-process tests, with no key needed. `cargo test --locked`: 73 passed on Linux, 72 on Windows (the Ctrl+C process test is Unix only). The Trap Pack runner skips itself unless the pack is supplied |
+| A clean checkout | **Verified on Linux** with the no-key quick start (synthetic fixture). On Windows, tests, a live recording, a live `watch` and a replay ran in PowerShell |
+| Live Gemini comparison | **Verified.** Live run on Windows on 2026-11-30 through a local relay, `gemini-3.5-flash`: 3 ticks, 0 provider failures, one item with a suggested edit created on tick 1 and reused. Evidence cached |
+| Recorded real model response | **Shipped**: `fixtures/claimwatch/live-replay.json`, 8181 ms |
 | Trap Pack | Mocked and network-isolated, 20 of 20. **Live run open. Expected-match not graded** |
 | "Stable" case | **Open**: it needs the real abstract excerpts |
 | Hosted relay | Optional and **not deployed**. A Vercel variant exists on a separate branch and is not part of this submission |
@@ -74,7 +74,7 @@ ClaimWatch has no tool-using agent surface: it cannot send mail, browse or run c
 
 ## What's next
 
-Run the Trap Pack live once a provider is available, record a real response for replay, add the "stable" case from the real abstracts, and grade the Trap Pack against its own expectations with the owner's say-so.
+Run the Trap Pack live once a provider is available, fetch evidence from arXiv instead of cached excerpts, add the "stable" case from the real abstracts, and grade the Trap Pack against its own expectations with the owner's say-so.
 
 ## Anything else (optional)
 
