@@ -8,6 +8,7 @@
 //! writing.
 
 use crate::compare::{Outcome, compare_with, provider};
+use crate::evidence::{EvidenceInfo, EvidenceSource, Resolved};
 use crate::gemini::{GeminiError, Generated};
 use crate::pin::{self, PinError, SourceExcerpt, load_evidence_pair};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -35,6 +36,7 @@ const REVIEW_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS review_items (
     reason TEXT NOT NULL,
     suggested_edit TEXT,
     state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'accepted', 'rejected')),
+    evidence TEXT NOT NULL DEFAULT 'cached' CHECK (evidence IN ('live', 'cached')),
     UNIQUE (claim_id, baseline_version, candidate_version)
 );";
 
@@ -78,6 +80,8 @@ pub struct ReviewItem {
     pub reason: String,
     pub suggested_edit: Option<String>,
     pub state: ReviewState,
+    /// Whether the candidate quote came from a live arXiv fetch or the cache.
+    pub evidence: EvidenceSource,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -95,6 +99,8 @@ pub struct Checked {
     /// Present only when this call made a provider request.
     pub elapsed: Option<Duration>,
     pub request_id: Option<String>,
+    /// Where this call's evidence came from, and why (for example a fallback).
+    pub evidence: EvidenceInfo,
 }
 
 #[derive(Debug)]
@@ -103,6 +109,12 @@ pub enum CheckError {
     /// The provider failed or timed out. Nothing was saved.
     Provider(GeminiError),
     Database(rusqlite::Error),
+    /// A live fetch succeeded and arXiv's newest version is not newer than the
+    /// pin. This is a real answer, not a failure. Nothing is saved.
+    NoNewerVersion {
+        baseline: u32,
+        latest: u32,
+    },
 }
 
 impl Display for CheckError {
@@ -110,6 +122,10 @@ impl Display for CheckError {
         match self {
             Self::Pin(error) => write!(f, "{error}"),
             Self::Provider(error) => write!(f, "{error}"),
+            Self::NoNewerVersion { baseline, latest } => write!(
+                f,
+                "arXiv's newest version is v{latest} and the pin is v{baseline}, so there is nothing newer."
+            ),
             Self::Database(error) => {
                 write!(f, "SQLite could not complete the operation ({error}).")
             }
@@ -135,7 +151,33 @@ impl From<rusqlite::Error> for CheckError {
 pub fn open_database(path: &Path) -> Result<Connection, PinError> {
     let db = pin::open_database(path)?;
     db.execute_batch(REVIEW_SCHEMA)?;
+    add_evidence_column_if_missing(&db)?;
     Ok(db)
+}
+
+/// Databases made before evidence was labelled have no `evidence` column.
+/// Their rows all used cached evidence, which is the column's default.
+fn add_evidence_column_if_missing(db: &Connection) -> Result<(), rusqlite::Error> {
+    let present = |db: &Connection| -> Result<bool, rusqlite::Error> {
+        db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('review_items') WHERE name = 'evidence'",
+            [],
+            |row| row.get::<_, i64>(0).map(|count| count > 0),
+        )
+    };
+    if present(db)? {
+        return Ok(());
+    }
+    let added = db.execute_batch(
+        "ALTER TABLE review_items ADD COLUMN evidence TEXT NOT NULL DEFAULT 'cached' \
+         CHECK (evidence IN ('live', 'cached'))",
+    );
+    // Another process may have added it between the check and the change.
+    match added {
+        Ok(()) => Ok(()),
+        Err(_) if present(db)? => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Checks a saved pin against a cached newer excerpt with the live provider.
@@ -155,6 +197,35 @@ pub fn check_with(
     candidate: SourceExcerpt,
     generate: impl FnOnce(&str) -> Result<Generated, GeminiError>,
 ) -> Result<Checked, CheckError> {
+    check_with_evidence(db, claim_id, candidate, EvidenceInfo::cached(), generate)
+}
+
+/// Checks evidence that was chosen by [`crate::evidence::resolve`]. A resolved
+/// "nothing newer" is returned as [`CheckError::NoNewerVersion`].
+pub fn check_resolved(
+    db: &mut Connection,
+    claim_id: &str,
+    resolved: Resolved,
+    generate: impl FnOnce(&str) -> Result<Generated, GeminiError>,
+) -> Result<Checked, CheckError> {
+    match resolved {
+        Resolved::Candidate { candidate, info } => {
+            check_with_evidence(db, claim_id, candidate, info, generate)
+        }
+        Resolved::NoNewerVersion {
+            baseline, latest, ..
+        } => Err(CheckError::NoNewerVersion { baseline, latest }),
+    }
+}
+
+/// Like [`check_with`], for a candidate whose source is labelled.
+pub fn check_with_evidence(
+    db: &mut Connection,
+    claim_id: &str,
+    candidate: SourceExcerpt,
+    evidence: EvidenceInfo,
+    generate: impl FnOnce(&str) -> Result<Generated, GeminiError>,
+) -> Result<Checked, CheckError> {
     let pair = load_evidence_pair(db, claim_id, candidate)?;
     let baseline_version = pair.pin.baseline.version;
     let candidate_version = pair.candidate.version;
@@ -165,6 +236,7 @@ pub fn check_with(
             item,
             elapsed: None,
             request_id: None,
+            evidence,
         });
     }
     // The provider runs before any write transaction opens.
@@ -189,6 +261,7 @@ pub fn check_with(
         reason,
         suggested_edit,
         state: ReviewState::Open,
+        evidence: evidence.source,
     };
     let (item, created) = save_item(db, item)?;
     Ok(Checked {
@@ -200,6 +273,7 @@ pub fn check_with(
         item,
         elapsed: comparison.elapsed,
         request_id: comparison.request_id,
+        evidence,
     })
 }
 
@@ -211,8 +285,8 @@ pub fn save_item(db: &mut Connection, item: ReviewItem) -> Result<(ReviewItem, b
         "INSERT INTO review_items (
             claim_id, paper_id, sentence, draft_path, draft_line, baseline_version,
             candidate_version, baseline_url, baseline_quote, baseline_sha256,
-            candidate_url, candidate_quote, reason, suggested_edit
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            candidate_url, candidate_quote, reason, suggested_edit, evidence
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
         ON CONFLICT (claim_id, baseline_version, candidate_version) DO NOTHING",
         params![
             item.claim_id,
@@ -229,6 +303,7 @@ pub fn save_item(db: &mut Connection, item: ReviewItem) -> Result<(ReviewItem, b
             item.candidate_quote,
             item.reason,
             item.suggested_edit,
+            item.evidence.as_str(),
         ],
     )?;
     // Whoever saved first wins. Read back the stored row, which keeps any
@@ -254,12 +329,13 @@ pub fn find_item(
     db.query_row(
         "SELECT claim_id, paper_id, sentence, draft_path, draft_line, baseline_version,
                 candidate_version, baseline_url, baseline_quote, baseline_sha256,
-                candidate_url, candidate_quote, reason, suggested_edit, state
+                candidate_url, candidate_quote, reason, suggested_edit, state, evidence
          FROM review_items
          WHERE claim_id = ?1 AND baseline_version = ?2 AND candidate_version = ?3",
         params![claim_id, baseline_version, candidate_version],
         |row| {
             let state: String = row.get(14)?;
+            let evidence: String = row.get(15)?;
             Ok(ReviewItem {
                 claim_id: row.get(0)?,
                 paper_id: row.get(1)?,
@@ -279,6 +355,13 @@ pub fn find_item(
                     rusqlite::Error::InvalidColumnType(
                         14,
                         "state".into(),
+                        rusqlite::types::Type::Text,
+                    )
+                })?,
+                evidence: EvidenceSource::parse(&evidence).ok_or_else(|| {
+                    rusqlite::Error::InvalidColumnType(
+                        15,
+                        "evidence".into(),
                         rusqlite::types::Type::Text,
                     )
                 })?,

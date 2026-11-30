@@ -1,4 +1,6 @@
 pub mod compare;
+pub mod evidence;
+pub mod fetch;
 pub mod gemini;
 pub mod hosted;
 pub mod pin;

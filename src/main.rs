@@ -1,3 +1,6 @@
+use claimwatch::compare::provider as live_provider;
+use claimwatch::evidence::{self, EvidenceInfo, Resolved};
+use claimwatch::fetch::{Fetcher, HttpTransport, SystemClock};
 use claimwatch::gemini::{GREETING, Gemini, SMOKE_GENERATION};
 use claimwatch::hosted;
 use claimwatch::pin::{SourceExcerpt, load_source};
@@ -10,13 +13,14 @@ use rusqlite::Connection;
 use std::collections::HashMap;
 use std::env;
 use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const HELP: &str = "Usage: claimwatch [--help | smoke | check ... | watch ...]\n\nCommands:\n  smoke    Verify that Gemini returns a text response.\n  check    Compare a saved pin with a newer cached excerpt and save one review item.\n           check --db <file> --claim <id> --candidate <file> [--replay <file>]\n  watch    Re-run check on a timer, with a hard run limit and a JSONL trace.\n           watch --db <file> --claim <id> --candidate <file> --every <secs> --max-runs <n> --trace <file> [--replay <file>]\n\n--replay answers from one recorded model response, offline, with no network and no key.";
+const HELP: &str = "Usage: claimwatch [--help | smoke | check ... | watch ...]\n\nCommands:\n  smoke    Verify that Gemini returns a text response.\n  check    Compare a saved pin with a newer cached excerpt and save one review item.\n           check --db <file> --claim <id> --candidate <file> [--fetch [--fetch-version <n>]] [--replay <file>]\n  watch    Re-run check on a timer, with a hard run limit, a live status line and a JSONL trace.\n           watch --db <file> --claim <id> --candidate <file> --every <secs> --max-runs <n> --trace <file> [--fetch [--fetch-version <n>]] [--replay <file>]\n\n--fetch reads the newest arXiv version of the pinned paper itself (host export.arxiv.org only, 3 s between requests). If the fetch fails it falls back to the cached --candidate and says so; --fetch-version <n> asks for exactly that version.\n--replay answers from one recorded model response, offline, with no network and no key.";
 
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
@@ -89,14 +93,22 @@ fn smoke() -> Result<String, String> {
     ))
 }
 
-/// Collects `--flag value` pairs. Unknown, repeated, or valueless flags are errors.
+/// Collects `--flag value` pairs and bare `--switch` flags. Unknown, repeated,
+/// or valueless flags are errors.
 fn take_flags(
     args: &[String],
     allowed: &[&'static str],
+    switches: &[&'static str],
 ) -> Result<HashMap<&'static str, String>, String> {
     let mut found = HashMap::new();
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
+        if let Some(name) = switches.iter().find(|name| **name == flag.as_str()) {
+            if found.insert(*name, String::new()).is_some() {
+                return Err(format!("{flag} was given more than once."));
+            }
+            continue;
+        }
         let name = allowed
             .iter()
             .find(|name| **name == flag.as_str())
@@ -127,18 +139,105 @@ struct CheckArgs {
     candidate: PathBuf,
     /// A recorded model response to answer from, instead of a live provider.
     replay: Option<PathBuf>,
+    /// Read the newest arXiv version live. `candidate` is then the cached fallback.
+    fetch: bool,
+    /// Fetch exactly this version instead of the newest.
+    fetch_version: Option<u32>,
 }
 
-const CHECK_FLAGS: [&str; 4] = ["--db", "--claim", "--candidate", "--replay"];
+const CHECK_FLAGS: [&str; 5] = [
+    "--db",
+    "--claim",
+    "--candidate",
+    "--replay",
+    "--fetch-version",
+];
+const CHECK_SWITCHES: [&str; 1] = ["--fetch"];
 
 fn parse_check_args(args: &[String]) -> Result<CheckArgs, String> {
-    let mut found = take_flags(args, &CHECK_FLAGS)?;
+    let mut found = take_flags(args, &CHECK_FLAGS, &CHECK_SWITCHES)?;
+    let (fetch, fetch_version) = take_fetch(&mut found)?;
     Ok(CheckArgs {
         db: required(&mut found, "--db")?.into(),
         claim: required(&mut found, "--claim")?,
         candidate: required(&mut found, "--candidate")?.into(),
         replay: found.remove("--replay").map(PathBuf::from),
+        fetch,
+        fetch_version,
     })
+}
+
+fn take_fetch(found: &mut HashMap<&'static str, String>) -> Result<(bool, Option<u32>), String> {
+    let fetch = found.remove("--fetch").is_some();
+    let version = found
+        .remove("--fetch-version")
+        .map(|text| {
+            text.parse::<u32>()
+                .map_err(|_| "--fetch-version must be a whole number.".to_owned())
+        })
+        .transpose()?;
+    if version.is_some() && !fetch {
+        return Err("--fetch-version needs --fetch.".into());
+    }
+    Ok((fetch, version))
+}
+
+/// Chooses and remembers the evidence for each check: a live arXiv fetch when
+/// asked for, otherwise the cached candidate.
+struct Evidence {
+    fetcher: Option<Fetcher<HttpTransport, SystemClock>>,
+    version: Option<u32>,
+    /// What the most recent resolve decided, for the status line and trace.
+    last: EvidenceInfo,
+}
+
+impl Evidence {
+    fn new(args: &CheckArgs) -> Result<Self, String> {
+        let fetcher = if args.fetch {
+            let transport = HttpTransport::new().map_err(|error| error.to_string())?;
+            Some(Fetcher::new(transport, SystemClock::new()))
+        } else {
+            None
+        };
+        Ok(Self {
+            fetcher,
+            version: args.fetch_version,
+            last: EvidenceInfo::cached(),
+        })
+    }
+
+    fn mode(&self) -> &'static str {
+        if self.fetcher.is_some() {
+            "live_with_cached_fallback"
+        } else {
+            "cached"
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        db: &Connection,
+        claim_id: &str,
+        cached: SourceExcerpt,
+    ) -> Result<Resolved, CheckError> {
+        let version = self.version;
+        let resolved = match self.fetcher.as_mut() {
+            Some(fetcher) => {
+                let mut fetch = |id: &str, wanted: Option<u32>| match wanted {
+                    Some(v) => fetcher.version(id, v),
+                    None => fetcher.latest(id),
+                };
+                evidence::resolve(db, claim_id, cached, version, Some(&mut fetch))?
+            }
+            None => evidence::resolve(db, claim_id, cached, version, None)?,
+        };
+        self.last = match &resolved {
+            Resolved::Candidate { info, .. } | Resolved::NoNewerVersion { info, .. } => {
+                info.clone()
+            }
+        };
+        Ok(resolved)
+    }
 }
 
 fn load_replay(path: Option<&Path>) -> Result<Option<Recording>, String> {
@@ -174,12 +273,20 @@ fn check_command(args: &[String]) -> ExitCode {
             return ExitCode::from(EXIT_FAILURE);
         }
     };
-    let result = match &recording {
-        Some(recording) => run_check(&parsed, |db, claim, candidate| {
-            review::check_with(db, claim, candidate, recording.provider())
-        }),
-        None => run_check(&parsed, review::check),
+    let mut evidence = match Evidence::new(&parsed) {
+        Ok(evidence) => evidence,
+        Err(reason) => {
+            eprintln!("{reason}");
+            return ExitCode::from(EXIT_FAILURE);
+        }
     };
+    let result = run_check(&parsed, |db, claim, candidate| {
+        let resolved = evidence.resolve(db, claim, candidate)?;
+        match &recording {
+            Some(recording) => review::check_resolved(db, claim, resolved, recording.provider()),
+            None => review::check_resolved(db, claim, resolved, live_provider),
+        }
+    });
     match result {
         Ok(output) => {
             println!("{output}");
@@ -202,12 +309,17 @@ fn run_check(
     let failure = |reason: String| (reason, EXIT_FAILURE);
     let candidate = load_source(&args.candidate).map_err(|error| failure(error.to_string()))?;
     let mut db = review::open_database(&args.db).map_err(|error| failure(error.to_string()))?;
-    check(&mut db, &args.claim, candidate)
-        .map(|checked| format_checked(&checked))
-        .map_err(|error| match error {
-            CheckError::Provider(error) => (format!("PROVIDER_FAILURE {error}"), EXIT_PROVIDER),
-            other => failure(other.to_string()),
-        })
+    match check(&mut db, &args.claim, candidate) {
+        Ok(checked) => Ok(format_checked(&checked)),
+        // arXiv answered and has nothing newer. That is a result, not a failure.
+        Err(CheckError::NoNewerVersion { baseline, latest }) => Ok(format!(
+            "NO_NEWER_VERSION\narXiv's newest version is v{latest} and the pin is v{baseline}. Nothing is newer, and nothing was saved.\nEvidence live (arXiv answered)"
+        )),
+        Err(CheckError::Provider(error)) => {
+            Err((format!("PROVIDER_FAILURE {error}"), EXIT_PROVIDER))
+        }
+        Err(other) => Err(failure(other.to_string())),
+    }
 }
 
 fn format_checked(checked: &Checked) -> String {
@@ -236,7 +348,15 @@ fn format_checked(checked: &Checked) -> String {
         ),
         format!("Baseline {}", item.baseline_url),
         format!("Candidate {}", item.candidate_url),
+        format!("Evidence {}", checked.evidence.label()),
     ];
+    // The saved item keeps the evidence of whoever saved it first.
+    if item.evidence != checked.evidence.source {
+        lines.push(format!("Saved item evidence {}", item.evidence.as_str()));
+    }
+    if let Some(note) = &checked.evidence.note {
+        lines.push(format!("Evidence note {note}"));
+    }
     if let Some(elapsed) = checked.elapsed {
         // A replay answers from a recording, so do not call this a Gemini time.
         lines.push(format!("Provider elapsed_ms={}", elapsed.as_millis()));
@@ -255,7 +375,7 @@ struct WatchArgs {
     trace: PathBuf,
 }
 
-const WATCH_FLAGS: [&str; 7] = [
+const WATCH_FLAGS: [&str; 8] = [
     "--db",
     "--claim",
     "--candidate",
@@ -263,10 +383,12 @@ const WATCH_FLAGS: [&str; 7] = [
     "--max-runs",
     "--trace",
     "--replay",
+    "--fetch-version",
 ];
 
 fn parse_watch_args(args: &[String]) -> Result<WatchArgs, String> {
-    let mut found = take_flags(args, &WATCH_FLAGS)?;
+    let mut found = take_flags(args, &WATCH_FLAGS, &CHECK_SWITCHES)?;
+    let (fetch, fetch_version) = take_fetch(&mut found)?;
     let every = required(&mut found, "--every")?
         .parse::<u64>()
         .map_err(|_| "--every must be a whole number of seconds.".to_owned())?;
@@ -279,6 +401,8 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, String> {
             claim: required(&mut found, "--claim")?,
             candidate: required(&mut found, "--candidate")?.into(),
             replay: found.remove("--replay").map(PathBuf::from),
+            fetch,
+            fetch_version,
         },
         every: Duration::from_secs(every),
         max_runs,
@@ -292,6 +416,7 @@ struct LiveEnv {
     stop: Arc<AtomicBool>,
     /// When set, every tick answers from this recording and never touches the network.
     replay: Option<Recording>,
+    evidence: Evidence,
 }
 
 impl WatchEnv for LiveEnv {
@@ -301,10 +426,24 @@ impl WatchEnv for LiveEnv {
         claim_id: &str,
         candidate: SourceExcerpt,
     ) -> Result<Checked, CheckError> {
+        let resolved = self.evidence.resolve(db, claim_id, candidate)?;
         match &self.replay {
-            Some(recording) => review::check_with(db, claim_id, candidate, recording.provider()),
-            None => review::check(db, claim_id, candidate),
+            Some(recording) => review::check_resolved(db, claim_id, resolved, recording.provider()),
+            None => review::check_resolved(db, claim_id, resolved, live_provider),
         }
+    }
+
+    fn tick_evidence(&self) -> EvidenceInfo {
+        self.evidence.last.clone()
+    }
+
+    fn evidence_mode(&self) -> &'static str {
+        self.evidence.mode()
+    }
+
+    fn status(&mut self, line: &str) {
+        println!("{line}");
+        let _ = std::io::stdout().flush();
     }
 
     fn now(&mut self) -> u64 {
@@ -381,12 +520,17 @@ fn start_watch(args: &WatchArgs, config: &WatchConfig) -> Result<WatchSummary, S
             detail: None,
         },
     };
+    let evidence = Evidence::new(&args.check)?;
     run_watch(
         &mut db,
         config,
         &candidate,
         &provider,
-        &mut LiveEnv { stop, replay },
+        &mut LiveEnv {
+            stop,
+            replay,
+            evidence,
+        },
         &mut trace,
     )
     .map_err(|error| format!("Could not write the trace ({error})."))
@@ -447,6 +591,7 @@ fn format_summary(summary: &WatchSummary, trace: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use claimwatch::evidence::{EvidenceSource, FetchOutcome};
     use claimwatch::gemini::GeminiError;
     use claimwatch::pin::PinError;
     use claimwatch::review::{ReviewItem, ReviewState};
@@ -475,9 +620,11 @@ mod tests {
                 reason: "because".into(),
                 suggested_edit: edit.map(str::to_owned),
                 state: ReviewState::Open,
+                evidence: EvidenceSource::Cached,
             },
             elapsed: timed.then(|| Duration::from_millis(42)),
             request_id: timed.then(|| "req-7".to_owned()),
+            evidence: EvidenceInfo::cached(),
         }
     }
 
@@ -527,8 +674,116 @@ mod tests {
                 claim: "c1".into(),
                 candidate: "v2.json".into(),
                 replay: None,
+                fetch: false,
+                fetch_version: None,
             }
         );
+    }
+
+    #[test]
+    fn fetch_is_a_bare_switch_and_fetch_version_needs_it() {
+        let base = ["--db", "a", "--claim", "c", "--candidate", "f"];
+        let with = |extra: &[&str]| {
+            let mut args = strings(&base);
+            args.extend(strings(extra));
+            args
+        };
+        let plain = parse_check_args(&with(&[])).unwrap();
+        assert!(!plain.fetch && plain.fetch_version.is_none());
+        let live = parse_check_args(&with(&["--fetch"])).unwrap();
+        assert!(live.fetch && live.fetch_version.is_none());
+        let exact = parse_check_args(&with(&["--fetch", "--fetch-version", "2"])).unwrap();
+        assert_eq!(exact.fetch_version, Some(2));
+        // The same flags work for watch.
+        let watch = parse_watch_args(&with(&[
+            "--every",
+            "5",
+            "--max-runs",
+            "2",
+            "--trace",
+            "t",
+            "--fetch",
+        ]))
+        .unwrap();
+        assert!(watch.check.fetch);
+        for bad in [
+            with(&["--fetch-version", "2"]),
+            with(&["--fetch", "--fetch-version", "two"]),
+            with(&["--fetch", "--fetch-version", "-1"]),
+            with(&["--fetch", "--fetch"]),
+            with(&["--fetch", "--fetch-version"]),
+        ] {
+            assert!(parse_check_args(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_output_always_says_where_the_evidence_came_from() {
+        let cached = format_checked(&checked(CheckStatus::Created, Some("e"), false));
+        assert!(cached.contains("\nEvidence cached"), "{cached}");
+        assert!(!cached.contains("Evidence note"));
+
+        let mut live = checked(CheckStatus::Created, Some("e"), false);
+        live.item.evidence = EvidenceSource::Live;
+        live.evidence = EvidenceInfo {
+            source: EvidenceSource::Live,
+            fetch: FetchOutcome::Fetched { version: 2 },
+            note: None,
+        };
+        assert!(format_checked(&live).contains("Evidence live (arXiv v2)"));
+
+        let mut fallback = checked(CheckStatus::Created, Some("e"), false);
+        fallback.evidence = EvidenceInfo {
+            source: EvidenceSource::Cached,
+            fetch: FetchOutcome::Failed {
+                category: "timeout".into(),
+            },
+            note: Some(
+                "arXiv fetch failed (arXiv did not answer in time); using cached evidence".into(),
+            ),
+        };
+        let text = format_checked(&fallback);
+        assert!(text.contains("Evidence cached (arXiv fetch failed: timeout)"));
+        assert!(text.contains("Evidence note arXiv fetch failed"));
+        assert!(
+            !text.contains("NO_NEWER_VERSION"),
+            "a failure never reads as no change"
+        );
+
+        // A repeat that fetched live still shows the evidence the saved item used.
+        let mut again = checked(CheckStatus::Existing, Some("e"), false);
+        again.evidence = live.evidence.clone();
+        assert!(format_checked(&again).contains("Saved item evidence cached"));
+    }
+
+    #[test]
+    fn nothing_newer_is_a_successful_result_that_saves_nothing() {
+        let dir = std::env::temp_dir().join(format!("claimwatch-nonewer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let candidate = dir.join("v2.json");
+        std::fs::write(
+            &candidate,
+            r#"{"paper_id":"p","version":2,"source_url":"u","excerpt":"e"}"#,
+        )
+        .unwrap();
+        let args = CheckArgs {
+            db: dir.join("c.sqlite3"),
+            claim: "c".into(),
+            candidate,
+            replay: None,
+            fetch: true,
+            fetch_version: None,
+        };
+        let output = run_check(&args, |_, _, _| {
+            Err(CheckError::NoNewerVersion {
+                baseline: 1,
+                latest: 1,
+            })
+        })
+        .expect("no newer version is not an error");
+        assert!(output.starts_with("NO_NEWER_VERSION"), "{output}");
+        assert!(output.contains("v1") && output.contains("Evidence live"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -684,6 +939,8 @@ mod tests {
             claim: "c".into(),
             candidate,
             replay: None,
+            fetch: false,
+            fetch_version: None,
         };
         let (reason, code) = run_check(&args, |_, _, _| {
             Err(CheckError::Provider(GeminiError::Timeout))

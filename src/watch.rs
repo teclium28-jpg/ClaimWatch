@@ -5,6 +5,7 @@
 //! provider request, so a long watch costs one request per version pair. An
 //! interrupt finishes the current tick, writes a final record, and stops.
 
+use crate::evidence::{EvidenceInfo, EvidenceSource, FetchOutcome};
 use crate::pin::SourceExcerpt;
 use crate::review::{CheckError, CheckStatus, Checked};
 use rusqlite::Connection;
@@ -134,6 +135,63 @@ pub trait WatchEnv {
     /// Waits for the interval. Returns `false` when interrupted.
     fn sleep(&mut self, interval: Duration) -> bool;
     fn interrupted(&self) -> bool;
+    /// The evidence the most recent `check` used, for the trace and status line.
+    fn tick_evidence(&self) -> EvidenceInfo {
+        EvidenceInfo::cached()
+    }
+    /// What the whole watch is set up to do: `cached`, or `live_with_cached_fallback`.
+    fn evidence_mode(&self) -> &'static str {
+        "cached"
+    }
+    /// Shows one status line. Called once per tick.
+    fn status(&mut self, _line: &str) {}
+}
+
+/// `HH:MM:SSZ` for a Unix time, in UTC.
+pub fn clock(at: u64) -> String {
+    let seconds = at % 86_400;
+    format!(
+        "{:02}:{:02}:{:02}Z",
+        seconds / 3600,
+        (seconds % 3600) / 60,
+        seconds % 60
+    )
+}
+
+/// The one live status line for a tick: time, evidence source, result, last success.
+pub fn format_status(
+    at: u64,
+    evidence: &EvidenceInfo,
+    result: &str,
+    last_success: Option<&LastSuccess>,
+) -> String {
+    let last = match last_success {
+        Some(last) => format!("tick {} at {}", last.tick, clock(last.at)),
+        None => "none".to_owned(),
+    };
+    let mut line = format!(
+        "{}  evidence={}  result={}  last_success={}",
+        clock(at),
+        evidence.label(),
+        result,
+        last
+    );
+    // A fallback reason is already in the label. Other notes are shown in full.
+    if let (Some(note), EvidenceSource::Live) = (&evidence.note, evidence.source) {
+        line.push_str(&format!("  note={note}"));
+    }
+    line
+}
+
+fn fetch_json(fetch: &FetchOutcome) -> Value {
+    match fetch {
+        FetchOutcome::NotAttempted => json!({"result": "not_attempted"}),
+        FetchOutcome::Fetched { version } => json!({"result": "ok", "version": version}),
+        FetchOutcome::NoNewerVersion { latest } => {
+            json!({"result": "no_newer_version", "latest": latest})
+        }
+        FetchOutcome::Failed { category } => json!({"result": "failed", "category": category}),
+    }
 }
 
 /// Runs up to `config.max_runs` ticks and writes the trace. Returns early only
@@ -150,13 +208,14 @@ pub fn watch<E: WatchEnv, W: Write>(
     if let Some(detail) = &provider.detail {
         provider_labels["detail"] = detail.clone();
     }
+    let evidence_mode = env.evidence_mode();
     let record = |event: &str, at: u64| {
         json!({
             "event": event,
             "at": at,
             "claim_id": config.claim_id,
             "provider": provider_labels,
-            "evidence": "cached",
+            "evidence": evidence_mode,
         })
     };
     let mut start = record("start", env.now());
@@ -180,11 +239,30 @@ pub fn watch<E: WatchEnv, W: Write>(
         let outcome = env.check(db, &config.claim_id, candidate.clone());
         let at = env.now();
         summary.ticks = tick;
+        let evidence = env.tick_evidence();
         let mut line = record("tick", at);
         line["tick"] = json!(tick);
         line["candidate_version"] = json!(candidate.version);
+        // Each tick says where its own evidence came from, and why.
+        line["evidence"] = json!(evidence.source.as_str());
+        line["evidence_note"] = json!(evidence.note);
+        line["fetch"] = fetch_json(&evidence.fetch);
         let mut input_error = false;
         match outcome {
+            Err(CheckError::NoNewerVersion { baseline, latest }) => {
+                // arXiv answered. That is a real result, not a failure.
+                summary.last_tick_failed = false;
+                line["result"] = json!("no_newer_version");
+                line["baseline_version"] = json!(baseline);
+                line["latest_version"] = json!(latest);
+                summary.last_success = Some(LastSuccess {
+                    tick,
+                    at,
+                    result: "no_newer_version",
+                    request_id: None,
+                    elapsed_ms: None,
+                });
+            }
             Ok(checked) => {
                 let result = result_label(&checked);
                 summary.last_tick_failed = false;
@@ -212,6 +290,7 @@ pub fn watch<E: WatchEnv, W: Write>(
                         input_error = true;
                         "input_error"
                     }
+                    CheckError::NoNewerVersion { .. } => "no_newer_version",
                 };
                 line["result"] = json!(label);
                 line["error"] = json!(error.to_string());
@@ -220,6 +299,13 @@ pub fn watch<E: WatchEnv, W: Write>(
         line["review_items"] = json!(count_items(db, &config.claim_id));
         line["last_success_tick"] = json!(summary.last_success.as_ref().map(|last| last.tick));
         emit(trace, &line)?;
+        let status = format_status(
+            at,
+            &evidence,
+            line["result"].as_str().unwrap_or("unknown"),
+            summary.last_success.as_ref(),
+        );
+        env.status(&status);
         if input_error {
             // Retrying cannot fix a missing pin or an unusable candidate.
             summary.stop = StopReason::InputError;
@@ -300,6 +386,11 @@ mod tests {
         /// Interrupt once this many sleeps have happened.
         interrupt_after_sleeps: Option<usize>,
         interrupted_now: Cell<bool>,
+        evidence: EvidenceInfo,
+        evidence_mode: &'static str,
+        statuses: Vec<String>,
+        /// Make every check answer that arXiv has nothing newer.
+        no_newer: bool,
     }
 
     impl FakeEnv {
@@ -311,6 +402,10 @@ mod tests {
                 sleeps: Vec::new(),
                 interrupt_after_sleeps: None,
                 interrupted_now: Cell::new(false),
+                evidence: EvidenceInfo::cached(),
+                evidence_mode: "cached",
+                statuses: Vec::new(),
+                no_newer: false,
             }
         }
     }
@@ -322,6 +417,12 @@ mod tests {
             claim_id: &str,
             candidate: SourceExcerpt,
         ) -> Result<Checked, CheckError> {
+            if self.no_newer {
+                return Err(CheckError::NoNewerVersion {
+                    baseline: 1,
+                    latest: 1,
+                });
+            }
             check_with(db, claim_id, candidate, |_| {
                 self.provider_calls += 1;
                 match self
@@ -352,6 +453,123 @@ mod tests {
         fn interrupted(&self) -> bool {
             self.interrupted_now.get()
         }
+
+        fn tick_evidence(&self) -> EvidenceInfo {
+            self.evidence.clone()
+        }
+
+        fn evidence_mode(&self) -> &'static str {
+            self.evidence_mode
+        }
+
+        fn status(&mut self, line: &str) {
+            self.statuses.push(line.to_owned());
+        }
+    }
+
+    #[test]
+    fn each_tick_prints_one_status_line_with_time_source_result_and_last_success() {
+        let space = Workspace::new();
+        let mut env = FakeEnv::new(vec![Ok(good_answer())]);
+        let (_, lines) = run(&space, &config(3), &mut env);
+        assert_eq!(env.statuses.len(), 3, "exactly one line per tick");
+        // The clock is 1,010 s, then 1,020 s, then 1,030 s after the start record.
+        assert!(env.statuses[0].starts_with("00:17:"), "{}", env.statuses[0]);
+        assert!(env.statuses[0].contains("evidence=cached"));
+        assert!(env.statuses[0].contains("result=created_with_edit"));
+        assert!(env.statuses[0].contains("last_success=tick 1 at 00:17:"));
+        assert!(env.statuses[2].contains("result=existing"));
+        assert_eq!(lines.iter().filter(|l| l["event"] == "tick").count(), 3);
+    }
+
+    #[test]
+    fn the_status_line_names_a_failed_tick_and_shows_no_success_yet() {
+        let space = Workspace::new();
+        let mut env = FakeEnv::new(vec![Err(GeminiError::Timeout)]);
+        run(&space, &config(1), &mut env);
+        assert!(env.statuses[0].contains("result=provider_failure"));
+        assert!(env.statuses[0].ends_with("last_success=none"));
+    }
+
+    #[test]
+    fn a_fallback_tick_is_cached_with_its_reason_in_the_trace_and_the_status() {
+        let space = Workspace::new();
+        let mut env = FakeEnv::new(vec![Ok(good_answer())]);
+        env.evidence_mode = "live_with_cached_fallback";
+        env.evidence = EvidenceInfo {
+            source: EvidenceSource::Cached,
+            fetch: FetchOutcome::Failed {
+                category: "timeout".into(),
+            },
+            note: Some(
+                "arXiv fetch failed (arXiv did not answer in time); using cached evidence".into(),
+            ),
+        };
+        let (_, lines) = run(&space, &config(1), &mut env);
+        let tick = &lines[1];
+        assert_eq!(tick["evidence"], "cached");
+        assert_eq!(tick["fetch"]["result"], "failed");
+        assert_eq!(tick["fetch"]["category"], "timeout");
+        assert!(
+            tick["evidence_note"]
+                .as_str()
+                .unwrap()
+                .contains("fetch failed")
+        );
+        assert!(env.statuses[0].contains("evidence=cached (arXiv fetch failed: timeout)"));
+        // The start and stop records show what the watch was set up to do.
+        assert_eq!(lines[0]["evidence"], "live_with_cached_fallback");
+        assert_eq!(
+            lines.last().unwrap()["evidence"],
+            "live_with_cached_fallback"
+        );
+    }
+
+    #[test]
+    fn a_live_tick_is_labelled_live_with_the_fetched_version() {
+        let space = Workspace::new();
+        let mut env = FakeEnv::new(vec![Ok(good_answer())]);
+        env.evidence = EvidenceInfo {
+            source: EvidenceSource::Live,
+            fetch: FetchOutcome::Fetched { version: 2 },
+            note: None,
+        };
+        let (_, lines) = run(&space, &config(1), &mut env);
+        assert_eq!(lines[1]["evidence"], "live");
+        assert_eq!(lines[1]["fetch"]["result"], "ok");
+        assert_eq!(lines[1]["fetch"]["version"], 2);
+        assert!(env.statuses[0].contains("evidence=live (arXiv v2)"));
+    }
+
+    #[test]
+    fn no_newer_version_is_a_successful_tick_and_never_a_failure() {
+        let space = Workspace::new();
+        let mut env = FakeEnv::new(vec![]);
+        env.no_newer = true;
+        env.evidence = EvidenceInfo {
+            source: EvidenceSource::Live,
+            fetch: FetchOutcome::NoNewerVersion { latest: 1 },
+            note: None,
+        };
+        let (summary, lines) = run(&space, &config(2), &mut env);
+        assert_eq!(results(&lines), ["no_newer_version", "no_newer_version"]);
+        assert_eq!(summary.provider_failures, 0);
+        assert!(!summary.last_tick_failed);
+        assert_eq!(summary.last_success.unwrap().result, "no_newer_version");
+        assert_eq!(lines[1]["latest_version"], 1);
+        assert!(env.statuses[0].contains("evidence=live (arXiv latest v1)"));
+        assert_eq!(
+            rows(&space.db()),
+            0,
+            "nothing is saved when nothing is newer"
+        );
+    }
+
+    #[test]
+    fn the_clock_is_a_utc_time_of_day() {
+        assert_eq!(clock(0), "00:00:00Z");
+        assert_eq!(clock(86_399), "23:59:59Z");
+        assert_eq!(clock(86_400 + 3_661), "01:01:01Z");
     }
 
     fn config(max_runs: u32) -> WatchConfig {
