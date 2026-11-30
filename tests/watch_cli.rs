@@ -7,11 +7,16 @@
 use claimwatch::pin::{load_source, save_pin};
 use claimwatch::review::open_database;
 use serde_json::Value;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+#[cfg(unix)]
+use std::process::{Child, Output};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(unix)]
+use std::thread;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
-use std::{fs, thread};
 
 const CLAIM: &str = "k2-18b-max-hhe";
 

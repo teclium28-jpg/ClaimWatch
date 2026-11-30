@@ -44,7 +44,7 @@ CLI output never echoes evidence text, and traces record requested hosts defange
 - **No live Trap Pack run.** It needs a live provider, and it would also need a way to put hostile text in the prompt, because the parsers stop it first.
 - **One real recorded response is committed** (`fixtures/claimwatch/live-replay.json`). It covers a single claim with cached evidence. `synthetic-replay.json` is a labelled synthetic fixture.
 - **The hosted relay is not authenticated.** Anyone with its URL can use its key's quota. Its limits (one call at a time, six a minute, 60 per process) are in memory and reset on restart. Nothing is deployed for this release.
-- **Windows Ctrl+C** uses the same crate as Unix but was only exercised on Linux. The same goes for the dashboard: the loopback-binding check reads Linux's socket table, and the page was only viewed in Chromium.
+- **Windows Ctrl+C** uses the same crate as Unix and still needs a real-process signal check on Windows. The dashboard HTTP tests passed on Windows. The kernel socket-table check is Linux-specific.
 - **The 3-second arXiv spacing is per process.** Within one `watch` it holds across ticks and retries. Two separate `check --fetch` processes started back to back are not coordinated with each other.
 - The dashboard has **no authentication**. It relies on being reachable only from the same machine. Do not forward its port to other machines.
 - **The "stable" case** (mass and radius fixed) is open: it needs the real abstract excerpts.

@@ -8,13 +8,17 @@
 
 use claimwatch::pin::{load_source, save_pin};
 use claimwatch::review::open_database;
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
-use std::{fs, thread};
+#[cfg(target_os = "linux")]
+use std::thread;
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 const HOSTILE: &str = "<script>alert('x')</script><img src=x onerror=alert(1)>";
 
@@ -70,11 +74,17 @@ impl Drop for Scratch {
 struct Running {
     child: Child,
     port: u16,
-    first_line: String,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 fn start(db: &Path, trace: &Path) -> Running {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_claimwatch"))
+    let child = Command::new(env!("CARGO_BIN_EXE_claimwatch"))
         .args(["dashboard", "--db"])
         .arg(db)
         .arg("--trace")
@@ -87,25 +97,26 @@ fn start(db: &Path, trace: &Path) -> Running {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut running = Running { child, port: 0 };
     let mut first_line = String::new();
-    BufReader::new(child.stdout.as_mut().unwrap())
+    BufReader::new(running.child.stdout.as_mut().unwrap())
         .read_line(&mut first_line)
         .unwrap();
-    let port = first_line
+    assert!(first_line.contains("read-only, local only"), "{first_line}");
+    running.port = first_line
         .split("http://127.0.0.1:")
         .nth(1)
         .and_then(|rest| rest.split('/').next())
         .and_then(|port| port.parse().ok())
         .unwrap_or_else(|| panic!("no address in the first line: {first_line:?}"));
-    Running {
-        child,
-        port,
-        first_line,
-    }
+    running
 }
 
 fn get(port: u16, path: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     stream
         .write_all(
             format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
@@ -117,7 +128,7 @@ fn get(port: u16, path: &str) -> String {
     reply
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn interrupt_and_wait(mut running: Running) -> (Option<i32>, String) {
     let signalled = Command::new("kill")
         .args(["-INT", &running.child.id().to_string()])
@@ -178,7 +189,6 @@ fn it_listens_on_loopback_only_serves_the_page_and_stops_cleanly_on_ctrl_c() {
     )
     .unwrap();
     let running = start(&db, &trace);
-    assert!(running.first_line.contains("read-only, local only"));
 
     let sockets = listeners(running.port);
     assert!(
@@ -212,7 +222,6 @@ fn it_listens_on_loopback_only_serves_the_page_and_stops_cleanly_on_ctrl_c() {
     assert!(output.contains("Dashboard stopped."));
 }
 
-#[cfg(unix)]
 #[test]
 fn hostile_stored_text_is_escaped_in_the_served_page() {
     let scratch = Scratch::new();
@@ -224,11 +233,8 @@ fn hostile_stored_text_is_escaped_in_the_served_page() {
     }
     assert!(page.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
     assert!(page.contains("&lt;img src=x onerror=alert(1)&gt;"));
-    let (code, _) = interrupt_and_wait(running);
-    assert_eq!(code, Some(0));
 }
 
-#[cfg(unix)]
 #[test]
 fn an_empty_database_and_a_missing_one_render_calmly_and_are_never_written() {
     let scratch = Scratch::new();
@@ -241,14 +247,14 @@ fn an_empty_database_and_a_missing_one_render_calmly_and_are_never_written() {
     assert!(page.starts_with("HTTP/1.1 200"));
     assert!(page.contains("No pinned claims in this database yet"));
     assert!(page.contains("No trace yet"));
-    interrupt_and_wait(running);
+    drop(running);
     assert_eq!(fs::read(&empty).unwrap(), before);
 
     let missing = scratch.path("missing.sqlite3");
     let running = start(&missing, &scratch.path("none.jsonl"));
     let page = get(running.port, "/");
     assert!(page.contains("No database found at missing.sqlite3"));
-    interrupt_and_wait(running);
+    drop(running);
     assert!(
         !missing.exists(),
         "the dashboard must never create a database"

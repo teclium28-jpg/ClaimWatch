@@ -13,13 +13,13 @@ It is a Rust terminal app with a local SQLite file. The worked example is a real
 | Replay recording | **Real recorded response committed** ([live-replay.json](fixtures/claimwatch/live-replay.json), 8181 ms), replayed on Windows. A labelled synthetic fixture is also kept for tests |
 | Trap Pack (20 hostile inputs) | **Mocked run, network-isolated: 20 of 20 hold ClaimWatch's invariants.** A mocked pass is **not** evidence a live model resists them. Live run **open**. Match with the pack's own `EXPECTED` **not graded** (see [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md)) |
 | Live evidence from arXiv (`--fetch`) | **Verified** on 2026-11-30: one real fetch of v2 passes the strict check (`tests/arxiv_live.rs`), and the real binary was run for v2, for the newest version, with the network cut, and as a 3-tick `watch` ([trace](traces/watch-fetch.jsonl)). Those runs answered from the **recorded** Gemini response, so the model call was not live. Details below |
-| Dashboard (`claimwatch dashboard`) | **Tested**: unit tests, real-process tests (including the kernel's socket table showing it listens on `127.0.0.1` only, and Ctrl+C), two mutation checks (unescaped `<`, binding to all interfaces), and a look at it in Chromium on desktop, mobile and dark. Not tried on other browsers or on Windows. Details below |
+| Dashboard (`claimwatch dashboard`) | **Tested**: unit tests and real-process HTTP tests on Windows, Linux socket and Ctrl+C checks, two mutation checks (unescaped `<`, binding to all interfaces), and a look at it in Chromium on desktop, mobile and dark. Details below |
 | "Stable" case (mass and radius fixed) | **Open**: not built. arXiv is reachable now, so the abstracts can be fetched, but there is no stable-case fixture or check yet |
 | Hosted relay | **Optional and not deployed.** No live relay URL exists for this release |
 
 ## Quick start (no key, no network)
 
-You need [Rust](https://rustup.rs). On macOS or Linux use `/` instead of `\` in paths. The commands below are PowerShell.
+You need [Rust](https://rustup.rs). On Windows, use the MSVC Rust toolchain with Visual Studio Build Tools and the Desktop development with C++ workload. On macOS or Linux use `/` instead of `\` in paths. The commands below are PowerShell. The first build may download locked Cargo dependencies. The replay commands themselves use no network or key.
 
 ```powershell
 cargo test --locked
@@ -35,11 +35,11 @@ Provider replay (recorded from live relay on 2026-11-30, model gemini-3.5-flash)
 
 A recording labelled `synthetic test fixture` says **NOT a live model response** instead.
 
-Run the same `check` again and it prints `REVIEW_ITEM_EXISTS`: the first row wins and nothing is re-requested. Then watch a fresh database on a timer, still offline. The first tick saves the item and the next two reuse it:
+Run the same `check` again and it prints `REVIEW_ITEM_EXISTS`: the first row wins and nothing is re-requested. Then watch a fresh database on a timer, still offline. The first tick saves the item and the next two reuse it. Pick a new database and trace filename for each fresh run because the trace appends.
 
 ```powershell
 cargo run --locked --example pin_demo -- .\target\claimwatch-watch.sqlite3
-cargo run --locked -- watch --db .\target\claimwatch-watch.sqlite3 --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json --every 1 --max-runs 3 --trace .\traces\watch-demo.jsonl --replay .\fixtures\claimwatch\live-replay.json
+cargo run --locked -- watch --db .\target\claimwatch-watch.sqlite3 --claim k2-18b-max-hhe --candidate .\fixtures\claimwatch\arxiv-v2.json --every 1 --max-runs 3 --trace .\target\watch-demo.jsonl --replay .\fixtures\claimwatch\live-replay.json
 ```
 
 ## Use it live
@@ -131,7 +131,7 @@ The real runs behind these claims answered from the recorded Gemini response, so
 ### `dashboard`: a read-only page over the database and trace
 
 ```powershell
-cargo run --locked -- dashboard --db .\target\claimwatch-review.sqlite3 --trace .\traces\watch-fetch.jsonl
+cargo run --locked -- dashboard --db .\target\claimwatch-watch.sqlite3 --trace .\target\watch-demo.jsonl
 ```
 
 Then open `http://127.0.0.1:8787/` (add `--port <n>` to change the port; Ctrl+C stops it). One page shows, for each pinned claim, the **pinned sentence**, the **old and new quotes with source links**, the **suggested edit or the review reason**, the **review state**, the **evidence** (`live` or `cached`) behind each item, the **last successful check**, and the **recent ticks** from the trace, each labelled `live`, `cached` or `replay`. It reloads itself every 5 seconds.
